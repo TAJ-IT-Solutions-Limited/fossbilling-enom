@@ -1,0 +1,21 @@
+# Arabic strings for the Enom registrar adapter.
+#
+# FOSSBilling 0.8.9 has one gettext domain, "messages", read from
+# <FOSSBilling root>/locale/ar_SA/LC_MESSAGES/messages.mo. A registrar adapter cannot
+# ship its own catalogue, so merge these entries into that file and compile it.
+msgid ""
+msgstr ""
+"Language: ar_SA\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);\n"
+
+msgid "Premium domain — price on request. Contact us: :url"
+msgstr "نطاق مميز — السعر عند الطلب. تواصل معنا: :url"
+
+msgid "Premium domain — price on request. Please contact us."
+msgstr "نطاق مميز — السعر عند الطلب. يرجى التواصل معنا."
+
+msgid "The premium status of this domain could not be confirmed. Please contact support."
+msgstr "تعذّر التأكد مما إذا كان هذا النطاق مميزًا. يرجى التواصل مع الدعم."
