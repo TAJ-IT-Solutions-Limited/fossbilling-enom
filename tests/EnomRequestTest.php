@@ -664,6 +664,38 @@ XML;
         $this->assertSame(['Check'], $this->commands($client));
     }
 
+    public function testATakenPremiumNameIsRefusedByTheTransferCheck(): void
+    {
+        $client = $this->body(['ErrCount' => '0', 'RRPCode' => '211', 'IsPremiumName' => 'true', 'PremiumPrice' => '500.00']);
+        $log = new CapturingBoxLog();
+        $adapter = $this->premiumAdapter($client);
+        $adapter->setLog($log);
+        try {
+            $adapter->isDomaincanBeTransferred(enom_test_domain());
+            $this->fail('a premium name passed the transfer check');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+        $this->assertSame(['Check'], $this->commands($client));
+        $this->assertStringContainsString('refused before transfer check', implode("\n", $log->warnings));
+    }
+
+    public function testTheTransferCheckForNormalNames(): void
+    {
+        $this->assertTrue($this->premiumAdapter(new FakeEnomClient([enom_fixture('check-taken.xml')]))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter(new FakeEnomClient([enom_fixture('check-free.txt')]))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertTrue($this->premiumAdapter($this->body(['ErrCount' => '0', 'Available' => 'false']))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter($this->body(['ErrCount' => '0', 'Done' => 'true']))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter(new FakeEnomClient(["ErrCount=1\nErr1=Service unavailable\n"]))->isDomaincanBeTransferred(enom_test_domain()));
+    }
+
+    public function testAVersionTwoPremiumNameIsRefusedByTheTransferCheck(): void
+    {
+        $this->expectException(Registrar_Exception::class);
+        $this->expectExceptionCode(Registrar_Adapter_Enom::PREMIUM_ERROR_CODE);
+        $this->premiumAdapter(new FakeEnomClient([enom_fixture('check-v2-premium.xml')]))->isDomaincanBeTransferred(enom_test_domain());
+    }
+
     public function testACheckErrorBeforePurchaseSendsNoPurchase(): void
     {
         $client = new FakeEnomClient(["ErrCount=1\nErr1=Service unavailable\n", "ErrCount=0\nDone=true\nRRPCode=200\n"]);

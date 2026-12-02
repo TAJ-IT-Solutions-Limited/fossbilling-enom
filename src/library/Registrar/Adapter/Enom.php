@@ -286,13 +286,29 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /**
      * Best-effort: if the name is not available for new registration, assume it may be eligible for transfer.
      */
+    /**
+     * FOSSBilling calls this from guest/servicedomain/can_be_transferred and again when a
+     * transfer is ordered, so a premium name is refused here before the client can pay.
+     */
     public function isDomaincanBeTransferred(Registrar_Domain $domain): bool
     {
         try {
-            return !$this->isDomainAvailable($domain);
+            $data = $this->_check($domain);
         } catch (Registrar_Exception) {
             return false;
         }
+        if ($this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, 'transfer check');
+
+            throw $this->_premiumException();
+        }
+        $code = $this->_firstKey($data, ['RRPCode', 'RRPCode1']);
+        if ($code !== null) {
+            return (int) $code !== 210;
+        }
+        $flag = $this->_firstKey($data, ['Available', 'Available1']);
+
+        return $flag !== null && !filter_var($flag, FILTER_VALIDATE_BOOLEAN);
     }
 
     /**

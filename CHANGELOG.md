@@ -4,6 +4,8 @@
 
 - Premium names are never sold automatically. `Check` reads `IsPremiumName` and `IsEAP` (and `IsPremium` in a version 2 reply). An available premium or EAP name is not reported as available: the client sees "Premium domain — price on request. Contact us: <link>" with error code `3005`. Staff see the name and Enom's premium price in the log.
 - Register and transfer run `Check` again just before `Purchase` or `TP_CreateOrder`. A premium or EAP name, a `Check` error, or a `Check` reply without a result code stops the order, and the paid command is not sent.
+- The transfer check refuses a premium or EAP name with the same message, whether or not it is registered. FOSSBilling runs that check in `guest/servicedomain/can_be_transferred` and again when a transfer is ordered, so a premium transfer cannot be ordered or paid for. A `Check` reply without a result code is not transferable.
+- Arabic entries for the three premium messages are in `docs/locale/ar_SA.po`, to merge into the install's `locale/ar_SA/LC_MESSAGES/messages.mo`.
 - New registrar setting **Premium contact URL**. Only an http or https address is used. Without one, the message ends with "Please contact us."
 - Two read-only methods for the Enom Tools module: `getRetailPricing()` (`PE_GetRetailPricing`, `TLDOnly=1`, `Years=1`, requires `Done=true`) and `getProductCost()` (`PE_GetProductPrice` for product types 10, 16 and 19 only). They send no write command.
 - Keeps the 1.0.4 timed-out Purchase or Extend marker: a retry still reads `GetDomainInfo` and does not send the paid command again.
