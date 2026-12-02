@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<interface-response>
+	<DomainName>1.agency</DomainName>
+	<IsEAP>true</IsEAP>
+	<IsPremiumName>false</IsPremiumName>
+	<PremiumPrice>11000.00</PremiumPrice>
+	<ExpectedCustomerSuppliedPrice>11000.00</ExpectedCustomerSuppliedPrice>
+	<RegistrationFee>18.00</RegistrationFee>
+	<EAPFee>11000.00</EAPFee>
+	<RenewalPrice>18.00</RenewalPrice>
+	<RestorePrice>250.00</RestorePrice>
+	<TransferPrice>18.00</TransferPrice>
+	<RRPCode>210</RRPCode>
+	<RRPText>Domain available</RRPText>
+	<Command>CHECK</Command>
+	<APIType>API.NET</APIType>
+	<Language>eng</Language>
+	<ErrCount>0</ErrCount>
+	<ResponseCount>0</ResponseCount>
+	<MinPeriod>1</MinPeriod>
+	<MaxPeriod>10</MaxPeriod>
+	<Server>sjl1vwresell_t</Server>
+	<Site>eNom</Site>
+	<IsLockable>True</IsLockable>
+	<IsRealTimeTLD>True</IsRealTimeTLD>
+	<TimeDifference>+8.00</TimeDifference>
+	<ExecTime>1.134</ExecTime>
+	<Done>true</Done>
+	<TrackingKey>00000000-0000-0000-0000-000000000000</TrackingKey>
+	<RequestDateTime>3/22/2017 2:30:00 PM</RequestDateTime>
+	<debug/>
+</interface-response>

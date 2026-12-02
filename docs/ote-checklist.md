@@ -24,6 +24,11 @@ Do not run this against the production account.
 | 12 | Auth code retrieval | `GetAuthCode` | Either the code is returned, or the client sees a contact-support message and staff see the details in the log. Record which one so the README stays accurate |
 | 13 | Full sync | `GetDomainInfo` | Expiry unchanged on the same calendar day; `ns1`/`ns2` populated on the domain object; `registered_at` unchanged (with the core patch) |
 | 14 | Failure path | any command with a wrong token | `unexpected response: check credentials / IP allow-list / WAF`, no order is created |
+| 15 | Availability, premium name (for example `1plus1.tv`, the Check reference example) | `Check` | `IsPremiumName=true`; the order page shows "Premium domain — price on request. Contact us: <link>" |
+| 16 | Register a premium name through the admin order | `Check`, then nothing | Refused with the premium message; the request log has no `Purchase` |
+| 17 | Transfer a premium name | `Check`, then nothing | Refused with the premium message; the request log has no `TP_CreateOrder` |
+| 18 | Retail pricing | `PE_GetRetailPricing` | Every TLD row has `registerprice`, `renewprice`, `transferprice` and the three `resellerprice*` costs. Save the reply, without the UID or token, over `tests/fixtures/enom-docs/pe_getretailpricing.txt` |
+| 19 | Product cost | `PE_GetProductPrice` (`ProductType` 10, 16, 19) | `price` matches the cost column of test 18 |
 
 ## Notes
 

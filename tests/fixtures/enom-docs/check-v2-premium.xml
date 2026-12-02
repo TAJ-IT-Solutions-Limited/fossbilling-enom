@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<interface-response>
+  <Domains>
+    <Domain>
+      <Name>all.email</Name>
+      <RRPCode>210</RRPCode>
+      <RRPText>Domain available</RRPText>
+      <IsPremium>True</IsPremium>
+      <IsPlatinum>False</IsPlatinum>
+      <IsEAP>False</IsEAP>
+      <Prices>
+        <Currency />
+        <Registration>3300.00</Registration>
+        <Renewal>3300.00</Renewal>
+        <Restore>250.00</Restore>
+        <Transfer>3300.00</Transfer>
+        <ExpectedCustomerSuppliedPrice>3300.00</ExpectedCustomerSuppliedPrice>
+      </Prices>
+    </Domain>
+  </Domains>
+<APIType>API.NET</APIType>
+<Language>eng</Language>
+<ErrCount>0</ErrCount>
+<ResponseCount>0</ResponseCount>
+<MinPeriod>1</MinPeriod>
+<MaxPeriod>10</MaxPeriod>
+<Server>sjl1vwresell_t1</Server>
+<Site>eNom</Site>
+<IsLockable/>
+<IsRealTimeTLD/>
+<TimeDifference>+0.00</TimeDifference>
+<ExecTime>1.578</ExecTime>
+<Done>true</Done>
+<TrackingKey>00000000-0000-0000-0000-000000000000</TrackingKey>
+<RequestDateTime>3/22/2017 4:16:34 PM</RequestDateTime>
+<debug/>
+</interface-response>

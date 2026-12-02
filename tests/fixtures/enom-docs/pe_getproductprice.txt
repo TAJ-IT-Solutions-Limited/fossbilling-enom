@@ -1,0 +1,20 @@
+;URL Interface
+;Machine is SJL0VWRESELL_T1
+;Encoding Type is utf-8
+price=8.95
+productenabled=True
+Command=PE_GETPRODUCTPRICE
+APIType=API
+Language=eng
+ErrCount=0
+ResponseCount=0
+MinPeriod=1
+MaxPeriod=10
+Server=SJL0VWRESELL_T1
+Site=eNom
+IsLockable=True
+IsRealTimeTLD=True
+TimeDifference=+08.00
+ExecTime=0.047
+Done=true
+RequestDateTime=2/4/2015 4:31:39 PM

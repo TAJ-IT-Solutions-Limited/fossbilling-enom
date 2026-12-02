@@ -8,7 +8,7 @@ Built and maintained by [TAJHOST](https://tajhost.com).
 
 ## Features
 
-- Domain availability check (`Check`).
+- Domain availability check (`Check`). Premium and EAP names are never reported as available and are never bought automatically.
 - Registration (`Purchase`) using the client profile as the registrant contact.
 - Inbound transfer (`TP_CreateOrder`) with the auth (EPP) code.
 - Renewal (`Extend`).
@@ -47,6 +47,8 @@ Go to **System → Domain registration → Registrars → Enom**.
 |---|---|
 | Enom UID | Reseller account ID (the login username). Required. |
 | Enom API token | The `pw` value from the Enom account. Required. It is not written to logs. Requests are sent as a POST body (verified against the live Enom API for `GetBalance`, `Check`, `GetDomainInfo` and a real `Extend`; the other write commands are covered by recorded-response tests. `docs/ote-checklist.md` lists the OTE run to do when test access is available), so the token is never in the URL. |
+| EndUserIP for cron | Public IP sent as `EndUserIP` when a purchase or renewal runs from cron or the command line. |
+| Premium contact URL | Optional. Shown to the client when a name is premium, for example `https://tajhost.com/contact`. Only an http or https address is used. |
 
 FOSSBilling's **Enable Test Mode** sends commands to `https://resellertest.enom.com/interface.asp`. There is no separate sandbox checkbox.
 
@@ -71,10 +73,12 @@ history -c
 
 | FOSSBilling action | Enom command | Result |
 |---|---|---|
-| Availability | `Check` | Available when `RRPCode` is 210, otherwise the `Available` flag |
+| Availability | `Check` | Available when `RRPCode` is 210, otherwise the `Available` flag. An available premium or EAP name raises the premium message instead |
 | Transfer eligibility | `Check` | Treated as eligible when the name is not available for a new registration |
-| Register | `Purchase` | Registrant fields are taken from the client profile |
-| Transfer | `TP_CreateOrder` | Requires the auth (EPP) code |
+| Register | `Check`, then `Purchase` | Registrant fields are taken from the client profile. A premium or EAP name, or an unconfirmed `Check`, stops before `Purchase` |
+| Transfer | `Check`, then `TP_CreateOrder` | Requires the auth (EPP) code. A premium name, or an unconfirmed `Check`, stops before `TP_CreateOrder` |
+| Retail pricing (read-only, used by Enom Tools) | `PE_GetRetailPricing` | `TLDOnly=1`, `Years=1`. Retail and cost of register, renew and transfer per TLD |
+| Product cost (read-only, used by Enom Tools) | `PE_GetProductPrice` | Product type 10, 16 or 19 only |
 | Renew | `Extend` | Uses the registration period on the order |
 | Sync details | `GetDomainInfo` | XML reply. Expiry is read from `ExpiryDate`, or from `status > expiration`. Nameservers are read from `services/entry[name=dnsserver]/configuration/dns` and set on the domain object; FOSSBilling 0.8.x does not persist them yet (see "Known gaps"). |
 | Nameservers | `ModifyNS` | Up to four nameservers; empty slots are omitted |
@@ -82,7 +86,7 @@ history -c
 
 ## Known limitations
 
-- **No premium domains.** The adapter does not request or price premium names. A premium result from `Check` is not turned into a special price.
+- **No premium sales.** Enom's `Check` flags (`IsPremiumName`, `IsEAP`, and `IsPremium` in version 2, see the [Check reference](https://api.enom.com/docs/check)) make the adapter refuse the name. The client sees "Premium domain — price on request. Contact us: <link>" with error code `3005`. FOSSBilling 0.8.9 passes that text through `__trans`, so an Arabic translation of the same string is used when the client language is Arabic and the locale has it. `Purchase` and `TP_CreateOrder` are never sent for such a name. A `Check` reply without the flag is treated as not premium only when it carries a result code.
 - **Contacts come from the client profile.** Registration sends the registrant name, email, address, and phone from that profile. Changing the contact later is not implemented.
 - **Not implemented:** domain deletion, WHOIS privacy, and registry lock or unlock. Those actions return a clear registrar error.
 
@@ -106,6 +110,15 @@ The adapter returns Enom's `Err1` text as the registrar error.
 - **IP not whitelisted.** Enom rejected the call because the billing server's public IP is not in the account's API allow list. Add that IP in Enom's API settings. The request is sent by the FOSSBilling server, not by the visitor's browser.
 
 ## Changelog
+
+### 1.0.5
+
+- Premium and EAP names are refused at availability, and again just before `Purchase` or `TP_CreateOrder`. The paid command is not sent.
+- New optional setting **Premium contact URL** for the client message.
+- Read-only `getRetailPricing()` and `getProductCost()` for the Enom Tools module.
+- Keeps the 1.0.4 timed-out Purchase or Extend marker.
+
+Upgrade: replace the single `Enom.php` file, then optionally fill **Premium contact URL** in the Enom registrar settings.
 
 ### 1.0.4
 

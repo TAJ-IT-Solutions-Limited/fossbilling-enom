@@ -16,10 +16,20 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-11-12-enom-1.0.4';
+    public const ADAPTER_BUILD = '2026-12-03-enom-1.0.5';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
+
+    /**
+     * PE_GetProductPrice product types for one year of a domain.
+     * 10 registration, 16 renewal, 19 transfer.
+     *
+     * @var list<int>
+     */
+    private const DOMAIN_PRODUCT_TYPES = [10, 16, 19];
+
+    public const PREMIUM_ERROR_CODE = 3005;
 
     /**
      * Sent only for countries that have no postal-code system.
@@ -50,6 +60,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         'pw' => '',
         'sandbox' => false,
         'end_user_ip' => '',
+        'premium_contact_url' => '',
     ];
 
     /** @var object|null Test double. Production uses the parent HTTP client. */
@@ -82,6 +93,14 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
         if (isset($options['end_user_ip']) && is_string($options['end_user_ip'])) {
             $this->config['end_user_ip'] = trim($options['end_user_ip']);
+        }
+
+        if (isset($options['premium_contact_url']) && is_string($options['premium_contact_url'])) {
+            $url = trim($options['premium_contact_url']);
+            $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+            if (filter_var($url, FILTER_VALIDATE_URL) !== false && in_array($scheme, ['http', 'https'], true)) {
+                $this->config['premium_contact_url'] = $url;
+            }
         }
     }
 
@@ -143,36 +162,125 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                         'required' => false,
                     ],
                 ],
+                'premium_contact_url' => [
+                    'text',
+                    [
+                        'label' => 'Premium contact URL',
+                        'description' => 'Shown to the client when a name is premium. Premium names are never sold automatically. Use an http or https address.',
+                        'required' => false,
+                    ],
+                ],
             ],
         ];
     }
 
     /**
      * Whether the SLD is available for new registration on this TLD.
+     *
+     * A premium or EAP name is never reported as available. FOSSBilling 0.8.9 reads only a
+     * bool here, so the client message travels in a Registrar_Exception.
      */
     public function isDomainAvailable(Registrar_Domain $domain): bool
     {
-        $sld = $domain->getSld();
-        $tld = ltrim((string) $domain->getTld(false), '.');
-        $data = $this->_makeRequest('Check', [
-            'SLD' => $sld,
-            'TLD' => $tld,
-        ]);
+        $data = $this->_check($domain);
 
         // Enom suffixes the keys (RRPCode1, Available1) only when several domains are
         // checked in one call, but some accounts index even a single-domain reply.
         // Read both shapes so availability never silently reports "not available".
+        $available = false;
         $code = $this->_firstKey($data, ['RRPCode', 'RRPCode1']);
         if ($code !== null) {
-            return (int) $code === 210;
+            $available = (int) $code === 210;
+        } else {
+            $flag = $this->_firstKey($data, ['Available', 'Available1']);
+            $available = $flag !== null && filter_var($flag, FILTER_VALIDATE_BOOLEAN);
         }
 
-        $available = $this->_firstKey($data, ['Available', 'Available1']);
-        if ($available !== null) {
-            return filter_var($available, FILTER_VALIDATE_BOOLEAN);
+        if ($available && $this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, 'Check');
+
+            throw $this->_premiumException();
         }
 
-        return false;
+        return $available;
+    }
+
+    /**
+     * Retail and cost of one year of every domain product, read with PE_GetRetailPricing.
+     * Read-only. Values are returned as Enom sent them; the caller validates them.
+     *
+     * @see https://api.enom.com/docs/pe_getretailpricing
+     *
+     * @return list<array<string, string>>
+     */
+    public function getRetailPricing(): array
+    {
+        $data = $this->_makeRequest('PE_GetRetailPricing', [
+            'TLDOnly' => '1',
+            'Years' => '1',
+        ]);
+        if (!$this->_isTrue($data['Done'] ?? null)) {
+            throw new Registrar_Exception('PE_GetRetailPricing was not completed');
+        }
+
+        $lower = [];
+        foreach ($data as $key => $value) {
+            if (is_string($key) && (is_string($value) || is_numeric($value))) {
+                $lower[strtolower($key)] = trim((string) $value);
+            }
+        }
+
+        $fields = [
+            'tld' => 'tld',
+            'register' => 'registerprice',
+            'register_enabled' => 'registerenabled',
+            'renew' => 'renewprice',
+            'renew_enabled' => 'renewenabled',
+            'transfer' => 'transferprice',
+            'transfer_enabled' => 'transferenabled',
+            'cost_register' => 'resellerpricereg',
+            'cost_renew' => 'resellerpricerenew',
+            'cost_transfer' => 'resellerpricetran',
+            'min_years' => 'minimumregistration',
+        ];
+        $rows = [];
+        for ($i = 1; isset($lower['tld' . $i]); ++$i) {
+            $row = [];
+            foreach ($fields as $name => $key) {
+                if (isset($lower[$key . $i])) {
+                    $row[$name] = $lower[$key . $i];
+                }
+            }
+            $rows[] = $row;
+        }
+        if ($rows === []) {
+            throw new Registrar_Exception('PE_GetRetailPricing returned no TLD rows');
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Cost of one year of a domain product, read with PE_GetProductPrice. Read-only.
+     *
+     * @see https://api.enom.com/docs/pe_getproductprice
+     */
+    public function getProductCost(string $tld, int $productType): ?string
+    {
+        if (!in_array($productType, self::DOMAIN_PRODUCT_TYPES, true)) {
+            throw new Registrar_Exception('PE_GetProductPrice only reads domain registration, renewal and transfer');
+        }
+        $data = $this->_makeRequest('PE_GetProductPrice', [
+            'ProductType' => (string) $productType,
+            'TLD' => ltrim(strtolower(trim($tld)), '.'),
+            'Years' => '1',
+        ]);
+        $price = $this->_firstKey($data, ['price', 'Price']);
+        if ($price === null) {
+            $price = $this->_deepKey($data, ['price', 'Price']);
+        }
+
+        return $price === null || trim($price) === '' ? null : trim($price);
     }
 
     /**
@@ -227,6 +335,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         if ($this->resumePaid('Purchase', $params)) {
             return true;
         }
+        $this->_refusePremium($domain, 'Purchase');
         $this->_assertDone($this->_makeRequest('Purchase', $params), 'Purchase');
 
         return true;
@@ -254,6 +363,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         if ($contact) {
             $params = array_merge($params, $this->_transferRegistrantParams($contact));
         }
+        $this->_refusePremium($domain, 'TP_CreateOrder');
         $data = $this->_makeRequest('TP_CreateOrder', $params);
         $orderId = $this->_transferOrderId($data);
         if ($this->_transferAwaitingConsent($data)) {
@@ -832,6 +942,87 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             }
             throw new Registrar_Exception($action . ' was not completed');
         }
+    }
+
+    /**
+     * @see https://api.enom.com/docs/check
+     *
+     * @return array<string, mixed>
+     */
+    private function _check(Registrar_Domain $domain): array
+    {
+        return $this->_makeRequest('Check', [
+            'SLD' => $domain->getSld(),
+            'TLD' => ltrim((string) $domain->getTld(false), '.'),
+        ]);
+    }
+
+    /**
+     * Check version 1 returns IsPremiumName and IsEAP (indexed when several names are checked).
+     * Version 2 nests IsPremium under Domains > Domain. An EAP name carries an extra fee, so it
+     * is refused the same way.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function _isPremium(array $data): bool
+    {
+        foreach (['IsPremiumName', 'IsPremiumName1', 'IsPremium', 'IsPremium1', 'IsEAP', 'IsEAP1'] as $key) {
+            if ($this->_isTrue($this->_deepKey($data, [$key]))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Runs just before a paid command. A premium name, or a Check reply without a result code,
+     * stops the order before Purchase or TP_CreateOrder is sent.
+     */
+    private function _refusePremium(Registrar_Domain $domain, string $command): void
+    {
+        $data = $this->_check($domain);
+        if ($this->_firstKey($data, ['RRPCode', 'RRPCode1', 'Available', 'Available1']) === null) {
+            $this->getLog()->err('Enom Check before ' . $command . ' for ' . $domain->getName() . ' had no result code');
+
+            throw new Registrar_Exception('The premium status of this domain could not be confirmed. Please contact support.');
+        }
+        if ($this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, $command);
+
+            throw $this->_premiumException();
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function _logPremium(Registrar_Domain $domain, array $data, string $command): void
+    {
+        $price = $this->_deepKey($data, ['PremiumPrice', 'ExpectedCustomerSuppliedPrice', 'Registration']);
+        $this->getLog()->warning(
+            'Enom premium name refused before ' . $command . ': ' . $domain->getName()
+            . ' price=' . ($price ?? 'unknown')
+        );
+    }
+
+    private function _premiumException(): Registrar_Exception
+    {
+        $url = (string) $this->config['premium_contact_url'];
+        if ($url === '') {
+            return new Registrar_Exception('Premium domain — price on request. Please contact us.', null, self::PREMIUM_ERROR_CODE);
+        }
+
+        return new Registrar_Exception('Premium domain — price on request. Contact us: :url', [':url' => $url], self::PREMIUM_ERROR_CODE);
+    }
+
+    private function _isTrue(mixed $value): bool
+    {
+        if ($value === true || $value === 1) {
+            return true;
+        }
+
+        return is_string($value) && filter_var(trim($value), FILTER_VALIDATE_BOOLEAN);
     }
 
     private function paidCommandTimedOut(string $command, \Throwable $error): bool
