@@ -15,7 +15,7 @@ Built and maintained by [TAJHOST](https://tajhost.com).
 - Expiry sync (`GetDomainInfo`). A registration date is written only when Enom returns one, which it currently does not — see "Known gaps".
 - Nameserver updates (`ModifyNS`). Empty slots are omitted, and a request with no nameservers is refused.
 - Auth-code retrieval (`GetAuthCode`). The client sees a contact-support message and staff see the details in the log.
-- Replies may be Enom's key=value text (including the `;URL Interface` preamble), XML, HTML, or JSON. A reply with no `ErrCount` is rejected. An Enom error is returned as the registrar error text.
+- Replies may be Enom's key=value text (including the `;URL Interface` preamble), XML or HTML. A JSON reply, a reply whose `ErrCount` is missing or not a non-negative integer, error text with `ErrCount=0`, and `Done` other than true are rejected. An Enom error is returned as the registrar error text, with the token and auth codes masked.
 
 ## Requirements
 
@@ -74,12 +74,12 @@ history -c
 | FOSSBilling action | Enom command | Result |
 |---|---|---|
 | Availability | `Check` | Available when `RRPCode` is 210, otherwise the `Available` flag. An available premium or EAP name raises the premium message instead |
-| Transfer eligibility | `Check` | Treated as eligible when the name is not available for a new registration |
-| Register | `Check`, then `Purchase` | Registrant fields are taken from the client profile. A premium or EAP name, or an unconfirmed `Check`, stops before `Purchase` |
-| Transfer | `Check`, then `TP_CreateOrder` | Requires the auth (EPP) code. A premium name, or an unconfirmed `Check`, stops before `TP_CreateOrder` |
+| Transfer eligibility | `Check` | Eligible only when `RRPCode` is 211, or the `Available` flag is false |
+| Register | `Check`, then `Purchase` | Registrant fields are taken from the client profile. A premium or EAP name, or a `Check` without `RRPCode` 210, stops before `Purchase`. Reserved in the paid-order record first |
+| Transfer | `Check`, then `TP_CreateOrder` | Requires the auth (EPP) code. A premium name, or a `Check` without `RRPCode` 211, stops before `TP_CreateOrder`. Reserved in the paid-order record first |
 | Retail pricing (read-only, used by Enom Tools) | `PE_GetRetailPricing` | `TLDOnly=1`, `Years=1`. Retail and cost of register, renew and transfer per TLD |
 | Product cost (read-only, used by Enom Tools) | `PE_GetProductPrice` | Product type 10, 16 or 19 only |
-| Renew | `Extend` | Uses the registration period on the order |
+| Renew | `GetDomainInfo`, then `Extend` | Uses the registration period on the order. The current expiry is read and stored first; without it `Extend` is not sent |
 | Sync details | `GetDomainInfo` | XML reply. Expiry is read from `ExpiryDate`, or from `status > expiration`. Nameservers are read from `services/entry[name=dnsserver]/configuration/dns` and set on the domain object; FOSSBilling 0.8.x does not persist them yet (see "Known gaps"). |
 | Nameservers | `ModifyNS` | Up to four nameservers; empty slots are omitted |
 | Auth code | `GetAuthCode` | Returned to FOSSBilling as the EPP code. When it cannot be retrieved, the client sees a contact-support message and error code `3004`. Staff see the details in the log |
@@ -109,6 +109,16 @@ The adapter returns Enom's `Err1` text as the registrar error.
 - **Open order.** Enom already has a purchase or transfer order open for that name. Wait until the order completes, or cancel it in Enom, then retry. The adapter does not rewrite this message.
 - **IP not whitelisted.** Enom rejected the call because the billing server's public IP is not in the account's API allow list. Add that IP in Enom's API settings. The request is sent by the FOSSBilling server, not by the visitor's browser.
 
+### Paid orders that Enom did not confirm
+
+`Purchase`, `Extend` and `TP_CreateOrder` are written to `enom-paid-pending.json` in the FOSSBilling data folder before they are sent. When Enom confirms the order, or refuses it with an error, the record is removed. When the outcome is unknown (a timeout or any other transport error, an HTTP error, or a reply that does not prove the order), the record stays and the admin sees:
+
+> Enom did not confirm Purchase for example.com. It was not sent again and needs manual reconciliation in the Enom account.
+
+The next attempt for the same domain does not send the command. It checks Enom instead (`GetDomainInfo` for a registration or renewal, `TP_GetDetailsByDomain` for a transfer) and removes the record only when the order is proven. Otherwise the admin sees "An earlier … is not confirmed", and the registrar log has the reason, the record key and the file path.
+
+To reconcile by hand: look the domain up in the Enom account. If the order went through, finish the FOSSBilling order manually. If it did not, place it again only after you remove that record from the file (keep the rest of the file, and keep it valid JSON). A record older than 30 days is never reconciled automatically. If the file cannot be read or written, no paid command is sent until it is fixed.
+
 ## Changelog
 
 ### 1.0.5
@@ -116,9 +126,12 @@ The adapter returns Enom's `Err1` text as the registrar error.
 - Premium and EAP names are refused at availability, and again just before `Purchase` or `TP_CreateOrder`. The paid command is not sent.
 - New optional setting **Premium contact URL** for the client message.
 - Read-only `getRetailPricing()` and `getProductCost()` for the Enom Tools module.
-- Keeps the 1.0.4 timed-out Purchase or Extend marker.
+- New paid-order record: `Purchase`, `Extend` and `TP_CreateOrder` are reserved under a lock before they are sent, and an unconfirmed one is reconciled from Enom, never resent. No earlier release stored anything. See [Paid orders that Enom did not confirm](#paid-orders-that-enom-did-not-confirm).
+- Stricter replies: a malformed `ErrCount`, an unknown `RRPCode`, a contradictory reply or a JSON reply is refused.
+- The API token is a secret field, masked in `registrar_get`.
+- Token and auth codes are masked in every log line and error.
 
-Upgrade: replace the single `Enom.php` file, then optionally fill **Premium contact URL** in the Enom registrar settings.
+Upgrade: replace the single `Enom.php` file, check that the FOSSBilling data folder is writable, then optionally fill **Premium contact URL** in the Enom registrar settings.
 
 ### 1.0.4
 
@@ -142,7 +155,6 @@ Upgrade: replace the single `Enom.php` file, then optionally fill **Premium cont
 - Credentials are sent in the POST body, never in the URL.
 - Replies that are not from Enom (no `ErrCount`) are rejected instead of treated as success.
 - Purchase, renew, transfer and nameserver changes check Enom's `Done` and `RRPCode` (200/210/1300; 1300 is a queued registration).
-- A `Purchase` or `Extend` that times out is recorded first (domain, operation, Enom OrderID when GetDomainInfo returns one, and the time) in `enom-paid-pending.json` under `PATH_DATA`. A later retry of that domain reads the marker and calls `GetDomainInfo` only. It does not send the paid command again. The marker is removed when GetDomainInfo returns an OrderID.
 - Transfers now work (correct `TP_CreateOrder` fields: `OrderType`, `DomainCount`, `SLD1`, `TLD1`, `AuthInfo1`).
 - Registrations always send the client's full registrant details, so the reseller is never set as the owner. An empty state uses the client city; for AE, HK and QA an empty postal code is sent as `00000`.
 - Nameserver and expiry-date sync fixed (no one-day shift; an empty registration date no longer clears a stored one).

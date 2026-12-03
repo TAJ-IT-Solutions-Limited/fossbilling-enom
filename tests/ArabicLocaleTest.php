@@ -38,6 +38,22 @@ final class ArabicLocaleTest extends TestCase
         }
     }
 
+    public function testEveryPaidOrderMessageHasAnArabicEntry(): void
+    {
+        $constants = (new ReflectionClass(Registrar_Adapter_Enom::class))->getConstants();
+        $messages = array_filter($constants, static fn ($value, $name): bool => str_starts_with((string) $name, 'MSG_'), ARRAY_FILTER_USE_BOTH);
+        self::assertCount(5, $messages);
+
+        $entries = self::entries();
+        foreach ($messages as $name => $msgid) {
+            self::assertArrayHasKey($msgid, $entries, $name);
+            self::assertMatchesRegularExpression('/\p{Arabic}/u', $entries[$msgid], $name);
+            foreach ([':command', ':domain'] as $placeholder) {
+                self::assertSame(substr_count($msgid, $placeholder), substr_count($entries[$msgid], $placeholder), $name . ' ' . $placeholder);
+            }
+        }
+    }
+
     public function testThePoFileIsUtf8WithoutDuplicates(): void
     {
         $po = (string) file_get_contents(dirname(__DIR__) . '/docs/locale/ar_SA.po');

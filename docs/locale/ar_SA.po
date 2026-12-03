@@ -19,3 +19,18 @@ msgstr "نطاق مميز — السعر عند الطلب. يرجى التوا�
 
 msgid "The premium status of this domain could not be confirmed. Please contact support."
 msgstr "تعذّر التأكد مما إذا كان هذا النطاق مميزًا. يرجى التواصل مع الدعم."
+
+msgid "The paid-order record could not be read or saved, so :command was not sent. Check that the FOSSBilling data folder is writable."
+msgstr "تعذّرت قراءة سجل الطلبات المدفوعة أو حفظه، لذلك لم يُرسَل :command. تحقّق من أن مجلد بيانات FOSSBilling قابل للكتابة."
+
+msgid "Enom did not confirm :command for :domain. It was not sent again and needs manual reconciliation in the Enom account."
+msgstr "لم تؤكّد Enom تنفيذ :command للنطاق :domain. لم يُرسَل مرة أخرى، ويحتاج إلى مطابقة يدوية في حساب Enom."
+
+msgid "An earlier :command for :domain is not confirmed. It was not sent again and needs manual reconciliation in the Enom account."
+msgstr "لم يتأكّد تنفيذ :command سابق للنطاق :domain. لم يُرسَل مرة أخرى، ويحتاج إلى مطابقة يدوية في حساب Enom."
+
+msgid "The current expiry date of :domain could not be read from Enom, so the renewal was not sent."
+msgstr "تعذّرت قراءة تاريخ انتهاء :domain الحالي من Enom، لذلك لم يُرسَل طلب التجديد."
+
+msgid "Enom reports that :domain cannot be ordered this way, so the order was not sent."
+msgstr "تفيد Enom بأن النطاق :domain لا يمكن طلبه بهذه الطريقة، لذلك لم يُرسَل الطلب."

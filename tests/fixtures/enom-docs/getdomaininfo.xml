@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface-response>
+   <GetDomainInfo>
+      <domainname sld="01817" tld="com" domainnameid="152809550">01817.com</domainname>
+      <multy-langSLD />
+      <status>
+         <expiration>4/1/2017 7:34:00 PM</expiration>
+         <deletebydate>4/1/2017 7:34:00 PM</deletebydate>
+         <deletetype />
+         <restorable>True</restorable>
+         <renewbeforeexpiration />
+         <registrar>eNom, Inc.</registrar>
+         <registrationstatus>Registered</registrationstatus>
+         <purchase-status>Paid</purchase-status>
+         <belongs-to party-id="{00000000-0000-0000-0000-000000000000}">enomtest_reseller</belongs-to>
+         <escrowhold />
+         <escrowliftdate />
+         <auctionhold>False</auctionhold>
+         <auctionliftdate />
+      </status>
+      <ParkingEnabled>False</ParkingEnabled>
+      <services>
+         <entry name="dnsserver">
+            <enomDNS value="YES" isDotName="NO" />
+            <service changable="1">1006</service>
+            <configuration changable="0" type="dns">
+               <dns>dns1.name-services.com</dns>
+               <dns>dns2.name-services.com</dns>
+            </configuration>
+         </entry>
+      </services>
+   </GetDomainInfo>
+   <Command>GETDOMAININFO</Command>
+   <APIType>API</APIType>
+   <Language>eng</Language>
+   <ErrCount>0</ErrCount>
+   <ResponseCount>0</ResponseCount>
+   <MinPeriod>1</MinPeriod>
+   <MaxPeriod>10</MaxPeriod>
+   <Server>RESELLERTEST</Server>
+   <Site>eNom</Site>
+   <IsLockable>True</IsLockable>
+   <IsRealTimeTLD>True</IsRealTimeTLD>
+   <TimeDifference>+08.00</TimeDifference>
+   <ExecTime>0.000</ExecTime>
+   <Done>true</Done>
+   <TrackingKey>00000000-0000-0000-0000-000000000000</TrackingKey>
+   <RequestDateTime>10/19/2016 1:50:50 PM</RequestDateTime>
+</interface-response>

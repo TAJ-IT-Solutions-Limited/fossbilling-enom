@@ -50,9 +50,13 @@ if (($parsed['Balance'] ?? '') !== '10.00') {
 }
 
 $json = '{"ErrCount":0,"Command":"CHECK","Available":"yes"}';
-$parsed = ha_call($adapter, '_parseEnomBody', [$json]);
-if (($parsed['Available'] ?? '') !== 'yes') {
-    ha_fail('json response was not parsed');
+try {
+    ha_call($adapter, '_parseEnomBody', [$json]);
+    ha_fail('an undocumented json response was accepted');
+} catch (Registrar_Exception $e) {
+    if (!str_contains($e->getMessage(), 'unexpected response')) {
+        ha_fail('json response refused with the wrong message');
+    }
 }
 
 $open = "ErrCount=1\nErr1=This domain has an open order\n";

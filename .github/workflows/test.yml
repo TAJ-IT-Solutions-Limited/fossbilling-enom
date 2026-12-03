@@ -18,7 +18,8 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
       - name: Lint every PHP file
-        run: find src tests tools bin -name '*.php' -print0 | xargs -0 -n1 php -l
+        # The unmodified FOSSBilling 0.8.9 core file needs PHP 8.3; CoreSecretFieldsTest loads it on 8.3 and later.
+        run: find src tests tools bin -name '*.php' -not -path 'tests/fossbilling-0.8.9/core/*' -print0 | xargs -0 -n1 php -l
       - name: Build the directory package and validate its root manifest
         run: php bin/package.php
       - name: Validate composer.json

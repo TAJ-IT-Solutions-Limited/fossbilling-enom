@@ -4,10 +4,26 @@ declare(strict_types=1);
 
 use PHPUnit\Framework\TestCase;
 
-require __DIR__ . '/FakeEnomClient.php';
+require_once __DIR__ . '/FakeEnomClient.php';
 
 final class EnomRequestTest extends TestCase
 {
+    private string $ledger = '';
+
+    protected function setUp(): void
+    {
+        $this->ledger = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'enom-request-' . bin2hex(random_bytes(6)) . '.json';
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ([$this->ledger, $this->ledger . '.lock'] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+    }
+
     private function adapter(FakeEnomClient $client): Registrar_Adapter_Enom
     {
         $adapter = new Registrar_Adapter_Enom([
@@ -16,6 +32,7 @@ final class EnomRequestTest extends TestCase
             'end_user_ip' => '203.0.113.10',
         ]);
         $adapter->setHttpClient($client);
+        $adapter->pendingFile = $this->ledger;
 
         return $adapter;
     }
@@ -35,12 +52,17 @@ final class EnomRequestTest extends TestCase
      */
     private function paid(array $fields, string $check = 'check-free.txt'): FakeEnomClient
     {
+        return new FakeEnomClient([enom_fixture($check), $this->lines($fields)]);
+    }
+
+    private function lines(array $fields): string
+    {
         $lines = [];
         foreach ($fields as $key => $value) {
             $lines[] = $key . '=' . $value;
         }
 
-        return new FakeEnomClient([enom_fixture($check), implode("\n", $lines) . "\n"]);
+        return implode("\n", $lines) . "\n";
     }
 
     /**
@@ -71,12 +93,16 @@ final class EnomRequestTest extends TestCase
             'modifyNs' => 'ModifyNS',
         ];
         foreach ($cases as $method => $command) {
-            $checked = in_array($command, ['Purchase', 'TP_CreateOrder'], true);
-            $client = $checked ? $this->paid($ok) : $this->body($ok);
+            $client = match ($command) {
+                'Purchase' => $this->paid($ok),
+                'TP_CreateOrder' => $this->paid($ok, 'check-taken.xml'),
+                'Extend' => new FakeEnomClient([enom_fixture('getdomaininfo.xml'), $this->lines($ok)]),
+                default => $this->body($ok),
+            };
             $domain = enom_test_domain();
             $this->assertTrue($this->adapter($client)->{$method}($domain));
             $call = $client->calls[count($client->calls) - 1];
-            $this->assertCount($checked ? 2 : 1, $client->calls);
+            $this->assertCount($command === 'ModifyNS' ? 1 : 2, $client->calls);
             $this->assertSame('POST', $call[0]);
             $this->assertSame('https://reseller.enom.com/interface.asp', $call[1]);
             $this->assertArrayNotHasKey('query', $call[2]);
@@ -90,7 +116,7 @@ final class EnomRequestTest extends TestCase
 
     public function testTransferUsesIndexedEnomFields(): void
     {
-        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '77']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '77'], 'check-taken.xml');
         $this->adapter($client)->transferDomain(enom_test_domain());
         $body = $this->paidBody($client);
         $this->assertSame('Autoverification', $body['OrderType']);
@@ -115,15 +141,15 @@ final class EnomRequestTest extends TestCase
     {
         $client = $this->paid(['ErrCount' => '0', 'Done' => 'false', 'RRPCode' => '200']);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Purchase was not completed');
+        $this->expectExceptionMessage('It was not sent again and needs manual reconciliation');
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
     public function testUnexpectedRrpCodeIsRejected(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '540']);
+        $client = new FakeEnomClient([enom_fixture('getdomaininfo.xml'), "ErrCount=0\nDone=true\nRRPCode=540\n"]);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Extend was refused');
+        $this->expectExceptionMessage('Enom did not confirm Extend for example.com');
         $this->adapter($client)->renewDomain(enom_test_domain());
     }
 
@@ -202,7 +228,7 @@ XML;
     public function testTransferOmitsMissingContactFields(): void
     {
         $contact = enom_test_contact(['city' => '', 'state' => '', 'zip' => '']);
-        $client = $this->paid(['ErrCount' => '0', 'OrderID' => '88']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'OrderID' => '88'], 'check-taken.xml');
         $this->assertTrue($this->adapter($client)->transferDomain(enom_test_domain($contact)));
         $body = $this->paidBody($client);
         $this->assertSame('epp-code', $body['AuthInfo1']);
@@ -391,7 +417,7 @@ XML;
 
     public function testTransferUppercasesTheCountryCode(): void
     {
-        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '91']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '91'], 'check-taken.xml');
         $this->adapter($client)->transferDomain(enom_test_domain(enom_test_contact(['country' => 'ae'])));
         $this->assertSame('AE', $this->paidBody($client)['RegistrantCountry']);
     }
@@ -452,7 +478,7 @@ XML;
     {
         $client = $this->paid(['ErrCount' => '0']);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Purchase was not completed');
+        $this->expectExceptionMessage('Enom did not confirm Purchase for example.com');
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
@@ -471,61 +497,47 @@ XML;
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
-    public function testAPurchaseTimeoutChecksTheDomainAndDoesNotBuyAgain(): void
+    public function testAPurchaseTimeoutKeepsTheRecordAndDoesNotBuyAgain(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'enom-pending');
-        $this->assertNotFalse($file);
         $client = new FakeEnomClient([
             enom_fixture('check-free.txt'),
             "THROW timeout\n",
-            "ErrCount=0\nOrderID=8841\n",
         ]);
         $log = new CapturingBoxLog();
         $adapter = $this->adapter($client);
-        $adapter->pendingFile = $file;
         $adapter->setLog($log);
         try {
             $adapter->registerDomain(enom_test_domain());
             $this->fail('the timeout was treated as success');
         } catch (Registrar_Exception $e) {
-            $this->assertSame('Enom request failed', $e->getMessage());
+            $this->assertSame(
+                'Enom did not confirm Purchase for example.com. It was not sent again and needs manual reconciliation in the Enom account.',
+                $e->getMessage()
+            );
         }
-        $this->assertSame(['Check', 'Purchase', 'GetDomainInfo'], $this->commands($client));
-        $this->assertStringContainsString('OrderID=8841', implode("\n", $log->errors));
-        unlink($file);
+        $this->assertSame(['Check', 'Purchase'], $this->commands($client));
+        $this->assertStringContainsString('outcome unknown, record kept', implode("\n", $log->errors));
     }
 
     public function testARetryAfterAPurchaseTimeoutDoesNotBuyAgain(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'enom-pending');
-        $this->assertNotFalse($file);
         $client = new FakeEnomClient([
             enom_fixture('check-free.txt'),
             "THROW timeout\n",
-            "ErrCount=0\nOrderID=8841\n",
         ]);
-        $first = $this->adapter($client);
-        $first->pendingFile = $file;
         try {
-            $first->registerDomain(enom_test_domain());
+            $this->adapter($client)->registerDomain(enom_test_domain());
             $this->fail('the timeout was treated as success');
-        } catch (Registrar_Exception $e) {
-            $this->assertSame('Enom request failed', $e->getMessage());
+        } catch (Registrar_Exception) {
         }
 
+        $expiry = gmdate('n/j/Y g:i:s A', (int) strtotime('+1 year'));
         $retry = new FakeEnomClient([
-            "ErrCount=0\nOrderID=8841\n",
+            str_replace(['4/1/2017 7:34:00 PM', 'enomtest_reseller'], [$expiry, 'fixture-user'], enom_fixture('getdomaininfo.xml')),
         ]);
-        $second = $this->adapter($retry);
-        $second->pendingFile = $file;
-        $this->assertTrue($second->registerDomain(enom_test_domain()));
-        $this->assertCount(1, $retry->calls);
-        $this->assertSame('GetDomainInfo', $retry->calls[0][2]['body']['command']);
-        $this->assertSame(1, count(array_filter(
-            $client->calls,
-            static fn (array $call): bool => ($call[2]['body']['command'] ?? '') === 'Purchase'
-        )));
-        unlink($file);
+        $this->assertTrue($this->adapter($retry)->registerDomain(enom_test_domain()));
+        $this->assertSame(['GetDomainInfo'], $this->commands($retry));
+        $this->assertSame(['Check', 'Purchase'], $this->commands($client));
     }
 
     public function testCronSendsTheConfiguredEndUserIp(): void
@@ -544,6 +556,7 @@ XML;
             'premium_contact_url' => $url,
         ]);
         $adapter->setHttpClient($client);
+        $adapter->pendingFile = $this->ledger;
 
         return $adapter;
     }
@@ -800,25 +813,6 @@ XML;
             $this->assertStringContainsString('only reads domain', $e->getMessage());
         }
         $this->assertSame([], $client->calls);
-    }
-}
-
-final class CapturingBoxLog extends Box_Log
-{
-    /** @var list<string> */
-    public array $errors = [];
-
-    /** @var list<string> */
-    public array $warnings = [];
-
-    public function err(string $message): void
-    {
-        $this->errors[] = $message;
-    }
-
-    public function warning(string $message): void
-    {
-        $this->warnings[] = $message;
     }
 }
 

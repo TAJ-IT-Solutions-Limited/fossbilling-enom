@@ -5,6 +5,9 @@
       <file>tests/EnomRequestTest.php</file>
       <file>tests/LiveReadonlyTest.php</file>
       <file>tests/ArabicLocaleTest.php</file>
+      <file>tests/PaidLedgerTest.php</file>
+      <file>tests/ReplyGuardTest.php</file>
+      <file>tests/CoreSecretFieldsTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>
