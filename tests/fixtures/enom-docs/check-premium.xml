@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<interface-response>
+	<DomainName>1plus1.tv</DomainName>
+	<IsPremiumName>true</IsPremiumName>
+	<PremiumPrice>999.00</PremiumPrice>
+	<RegistrationFee>999.00</RegistrationFee>
+	<RenewalPrice>110.00</RenewalPrice>
+	<RestorePrice>160.00</RestorePrice>
+	<TransferPrice>39.95</TransferPrice>
+	<RRPCode>210</RRPCode>
+	<RRPText>Domain available</RRPText>
+	<Command>CHECK</Command>
+	<APIType>API.NET</APIType>
+	<Language>eng</Language>
+	<ErrCount>0</ErrCount>
+	<ResponseCount>0</ResponseCount>
+	<MinPeriod>1</MinPeriod>
+	<MaxPeriod>10</MaxPeriod>
+	<Server>sjl1vwresell_t</Server>
+	<Site>eNom</Site>
+	<IsLockable>True</IsLockable>
+	<IsRealTimeTLD>True</IsRealTimeTLD>
+	<TimeDifference>+8.00</TimeDifference>
+	<ExecTime>1.134</ExecTime>
+	<Done>true</Done>
+	<TrackingKey>00000000-0000-0000-0000-000000000000</TrackingKey>
+	<RequestDateTime>3/22/2017 2:21:20 PM</RequestDateTime>
+	<debug/>
+</interface-response>

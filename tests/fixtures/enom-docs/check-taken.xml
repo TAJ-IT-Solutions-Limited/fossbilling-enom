@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<interface-response>
+	<DomainName>superduperdomainname.com</DomainName>
+	<RRPCode>211</RRPCode>
+	<RRPText>Domain not available</RRPText>
+	<Command>CHECK</Command>
+	<APIType>API.NET</APIType>
+	<Language>eng</Language>
+	<ErrCount>0</ErrCount>
+	<ResponseCount>0</ResponseCount>
+	<MinPeriod>1</MinPeriod>
+	<MaxPeriod>10</MaxPeriod>
+	<Server>sjl1vwresell_t</Server>
+	<Site>eNom</Site>
+	<IsLockable>True</IsLockable>
+	<IsRealTimeTLD>True</IsRealTimeTLD>
+	<TimeDifference>+8.00</TimeDifference>
+	<ExecTime>1.734</ExecTime>
+	<Done>true</Done>
+	<TrackingKey>00000000-0000-0000-0000-000000000000</TrackingKey>
+	<RequestDateTime>3/22/2017 3:58:23 PM</RequestDateTime>
+	<debug/>
+</interface-response>

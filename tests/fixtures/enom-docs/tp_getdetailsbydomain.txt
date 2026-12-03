@@ -1,0 +1,30 @@
+;URL Interface
+;Machine is SJL0VWRESELL_T
+;Encoding Type is utf-8
+orderid1=175581269
+orderdate1=9/27/2010 2:26:09 AM
+statusid1=32
+statusdesc1=Canceled - Invalid EPP/authorization key - Please contact current registrar to obtain correct key
+orderid2=175581275
+orderdate2=9/27/2010 2:46:50 AM
+statusid2=32
+statusdesc2=Canceled - Invalid EPP/authorization key - Please contact current registrar to obtain correct key
+ordercount=2
+ErrCount=0
+ResponseCount=0
+Command=TP_GETDETAILSBYDOMAIN
+APIType=API.NET
+Language=eng
+ErrCount=0
+ResponseCount=0
+MinPeriod=1
+MaxPeriod=10
+Server=sjl0vwresell_t
+Site=eNom
+IsLockable=True
+IsRealTimeTLD=True
+TimeDifference=+8.00
+ExecTime=0.047
+Done=true
+TrackingKey=00000000-0000-0000-0000-000000000000
+RequestDateTime=2/9/2015 12:30:46 PM

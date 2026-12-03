@@ -4,10 +4,26 @@ declare(strict_types=1);
 
 use PHPUnit\Framework\TestCase;
 
-require __DIR__ . '/FakeEnomClient.php';
+require_once __DIR__ . '/FakeEnomClient.php';
 
 final class EnomRequestTest extends TestCase
 {
+    private string $ledger = '';
+
+    protected function setUp(): void
+    {
+        $this->ledger = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'enom-request-' . bin2hex(random_bytes(6)) . '.json';
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ([$this->ledger, $this->ledger . '.lock'] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+    }
+
     private function adapter(FakeEnomClient $client): Registrar_Adapter_Enom
     {
         $adapter = new Registrar_Adapter_Enom([
@@ -16,6 +32,7 @@ final class EnomRequestTest extends TestCase
             'end_user_ip' => '203.0.113.10',
         ]);
         $adapter->setHttpClient($client);
+        $adapter->pendingFile = $this->ledger;
 
         return $adapter;
     }
@@ -30,6 +47,42 @@ final class EnomRequestTest extends TestCase
         return new FakeEnomClient([implode("\n", $lines) . "\n"]);
     }
 
+    /**
+     * A register or transfer sends Check first, then the paid command.
+     */
+    private function paid(array $fields, string $check = 'check-free.txt'): FakeEnomClient
+    {
+        return new FakeEnomClient([enom_fixture($check), $this->lines($fields)]);
+    }
+
+    private function lines(array $fields): string
+    {
+        $lines = [];
+        foreach ($fields as $key => $value) {
+            $lines[] = $key . '=' . $value;
+        }
+
+        return implode("\n", $lines) . "\n";
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function paidBody(FakeEnomClient $client): array
+    {
+        $this->assertSame('Check', $client->calls[0][2]['body']['command']);
+
+        return $client->calls[1][2]['body'];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function commands(FakeEnomClient $client): array
+    {
+        return array_map(static fn (array $call): string => (string) ($call[2]['body']['command'] ?? ''), $client->calls);
+    }
+
     public function testPurchaseExtendTransferAndModifyArePostedWithoutThePasswordInTheUrl(): void
     {
         $ok = ['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'OrderID' => '55'];
@@ -40,25 +93,32 @@ final class EnomRequestTest extends TestCase
             'modifyNs' => 'ModifyNS',
         ];
         foreach ($cases as $method => $command) {
-            $client = $this->body($ok);
+            $client = match ($command) {
+                'Purchase' => $this->paid($ok),
+                'TP_CreateOrder' => $this->paid($ok, 'check-taken.xml'),
+                'Extend' => new FakeEnomClient([enom_fixture('getdomaininfo.xml'), $this->lines($ok)]),
+                default => $this->body($ok),
+            };
             $domain = enom_test_domain();
             $this->assertTrue($this->adapter($client)->{$method}($domain));
-            $this->assertSame('POST', $client->calls[0][0]);
-            $this->assertSame('https://reseller.enom.com/interface.asp', $client->calls[0][1]);
-            $this->assertArrayNotHasKey('query', $client->calls[0][2]);
-            $body = $client->calls[0][2]['body'];
+            $call = $client->calls[count($client->calls) - 1];
+            $this->assertCount($command === 'ModifyNS' ? 1 : 2, $client->calls);
+            $this->assertSame('POST', $call[0]);
+            $this->assertSame('https://reseller.enom.com/interface.asp', $call[1]);
+            $this->assertArrayNotHasKey('query', $call[2]);
+            $body = $call[2]['body'];
             $this->assertSame($command, $body['command']);
             $this->assertSame('fixture-user', $body['uid']);
             $this->assertSame('fixture-pass', $body['pw']);
-            $this->assertStringNotContainsString('fixture-pass', $client->calls[0][1]);
+            $this->assertStringNotContainsString('fixture-pass', $call[1]);
         }
     }
 
     public function testTransferUsesIndexedEnomFields(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '77']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '77'], 'check-taken.xml');
         $this->adapter($client)->transferDomain(enom_test_domain());
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('Autoverification', $body['OrderType']);
         $this->assertSame('1', $body['DomainCount']);
         $this->assertSame('example', $body['SLD1']);
@@ -79,17 +139,17 @@ final class EnomRequestTest extends TestCase
 
     public function testDoneFalseIsRejected(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'false', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'false', 'RRPCode' => '200']);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Purchase was not completed');
+        $this->expectExceptionMessage('It was not sent again and needs manual reconciliation');
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
     public function testUnexpectedRrpCodeIsRejected(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '540']);
+        $client = new FakeEnomClient([enom_fixture('getdomaininfo.xml'), "ErrCount=0\nDone=true\nRRPCode=540\n"]);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Extend was refused');
+        $this->expectExceptionMessage('Enom did not confirm Extend for example.com');
         $this->adapter($client)->renewDomain(enom_test_domain());
     }
 
@@ -132,9 +192,9 @@ XML;
     public function testUaeRegistrationFillsStateFromTheCityAndUsesThePostalPlaceholder(): void
     {
         $contact = enom_test_contact(['state' => '', 'zip' => '']);
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
         $this->assertTrue($this->adapter($client)->registerDomain(enom_test_domain($contact)));
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('Abu Dhabi', $body['RegistrantCity']);
         $this->assertSame('Abu Dhabi', $body['RegistrantStateProvince']);
         $this->assertSame('AE', $body['RegistrantCountry']);
@@ -152,7 +212,7 @@ XML;
 
     public function testQueuedPurchaseCodeIsSuccess(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '1300', 'OrderID' => '42']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '1300', 'OrderID' => '42']);
         $this->assertTrue($this->adapter($client)->registerDomain(enom_test_domain()));
     }
 
@@ -168,9 +228,9 @@ XML;
     public function testTransferOmitsMissingContactFields(): void
     {
         $contact = enom_test_contact(['city' => '', 'state' => '', 'zip' => '']);
-        $client = $this->body(['ErrCount' => '0', 'OrderID' => '88']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'OrderID' => '88'], 'check-taken.xml');
         $this->assertTrue($this->adapter($client)->transferDomain(enom_test_domain($contact)));
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('epp-code', $body['AuthInfo1']);
         $this->assertArrayNotHasKey('RegistrantFirstName', $body);
         $this->assertArrayNotHasKey('RegistrantCity', $body);
@@ -231,7 +291,7 @@ XML;
  <Done>true</Done>
 </interface-response>
 XML;
-        $client = new FakeEnomClient([$xml]);
+        $client = new FakeEnomClient([enom_fixture('check-taken.xml'), $xml]);
         $this->assertTrue($this->adapter($client)->transferDomain(enom_test_domain()));
     }
 
@@ -269,26 +329,26 @@ XML;
 
     public function testPurchaseWithoutNameserversUsesEnomDefaultDns(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
         $domain = enom_test_domain();
         $domain->setNs1('');
         $domain->setNs2('');
         $domain->setNs3('');
         $domain->setNs4('');
         $this->assertTrue($this->adapter($client)->registerDomain($domain));
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('default', $body['UseDNS']);
         $this->assertArrayNotHasKey('NS1', $body);
     }
 
     public function testPurchaseWithNameserversDoesNotSendUseDns(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
         $domain = enom_test_domain();
         $domain->setNs1('ns1.example.net');
         $domain->setNs2('ns2.example.net');
         $this->assertTrue($this->adapter($client)->registerDomain($domain));
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('ns1.example.net', $body['NS1']);
         $this->assertArrayNotHasKey('UseDNS', $body);
     }
@@ -324,7 +384,7 @@ XML;
 
     public function testPurchaseWithOneNameserverUsesDefaultDns(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
         $domain = enom_test_domain();
         $domain->setNs1('ns1.example.net');
         $domain->setNs2('');
@@ -332,7 +392,7 @@ XML;
         $adapter = $this->adapter($client);
         $adapter->setLog($log);
         $this->assertTrue($adapter->registerDomain($domain));
-        $body = $client->calls[0][2]['body'];
+        $body = $this->paidBody($client);
         $this->assertSame('default', $body['UseDNS']);
         $this->assertArrayNotHasKey('NS1', $body);
         $this->assertCount(1, $log->warnings);
@@ -357,9 +417,9 @@ XML;
 
     public function testTransferUppercasesTheCountryCode(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '91']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200', 'TransferOrderID' => '91'], 'check-taken.xml');
         $this->adapter($client)->transferDomain(enom_test_domain(enom_test_contact(['country' => 'ae'])));
-        $this->assertSame('AE', $client->calls[0][2]['body']['RegistrantCountry']);
+        $this->assertSame('AE', $this->paidBody($client)['RegistrantCountry']);
     }
 
     public function testGetEppReturnsTheAuthCode(): void
@@ -416,9 +476,9 @@ XML;
 
     public function testAWriteWithoutDoneOrRrpCodeFailsClosed(): void
     {
-        $client = $this->body(['ErrCount' => '0']);
+        $client = $this->paid(['ErrCount' => '0']);
         $this->expectException(Registrar_Exception::class);
-        $this->expectExceptionMessage('Purchase was not completed');
+        $this->expectExceptionMessage('Enom did not confirm Purchase for example.com');
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
@@ -437,87 +497,322 @@ XML;
         $this->adapter($client)->registerDomain(enom_test_domain());
     }
 
-    public function testAPurchaseTimeoutChecksTheDomainAndDoesNotBuyAgain(): void
+    public function testAPurchaseTimeoutKeepsTheRecordAndDoesNotBuyAgain(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'enom-pending');
-        $this->assertNotFalse($file);
         $client = new FakeEnomClient([
+            enom_fixture('check-free.txt'),
             "THROW timeout\n",
-            "ErrCount=0\nOrderID=8841\n",
         ]);
         $log = new CapturingBoxLog();
         $adapter = $this->adapter($client);
-        $adapter->pendingFile = $file;
         $adapter->setLog($log);
         try {
             $adapter->registerDomain(enom_test_domain());
             $this->fail('the timeout was treated as success');
         } catch (Registrar_Exception $e) {
-            $this->assertSame('Enom request failed', $e->getMessage());
+            $this->assertSame(
+                'Enom did not confirm Purchase for example.com. It was not sent again and needs manual reconciliation in the Enom account.',
+                $e->getMessage()
+            );
         }
-        $this->assertCount(2, $client->calls);
-        $this->assertSame('Purchase', $client->calls[0][2]['body']['command']);
-        $this->assertSame('GetDomainInfo', $client->calls[1][2]['body']['command']);
-        $this->assertStringContainsString('OrderID=8841', implode("\n", $log->errors));
-        unlink($file);
+        $this->assertSame(['Check', 'Purchase'], $this->commands($client));
+        $this->assertStringContainsString('outcome unknown, record kept', implode("\n", $log->errors));
     }
 
     public function testARetryAfterAPurchaseTimeoutDoesNotBuyAgain(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'enom-pending');
-        $this->assertNotFalse($file);
         $client = new FakeEnomClient([
+            enom_fixture('check-free.txt'),
             "THROW timeout\n",
-            "ErrCount=0\nOrderID=8841\n",
         ]);
-        $first = $this->adapter($client);
-        $first->pendingFile = $file;
         try {
-            $first->registerDomain(enom_test_domain());
+            $this->adapter($client)->registerDomain(enom_test_domain());
             $this->fail('the timeout was treated as success');
-        } catch (Registrar_Exception $e) {
-            $this->assertSame('Enom request failed', $e->getMessage());
+        } catch (Registrar_Exception) {
         }
 
+        $expiry = gmdate('n/j/Y g:i:s A', (int) strtotime('+1 year'));
         $retry = new FakeEnomClient([
-            "ErrCount=0\nOrderID=8841\n",
+            str_replace(['4/1/2017 7:34:00 PM', 'enomtest_reseller'], [$expiry, 'fixture-user'], enom_fixture('getdomaininfo.xml')),
         ]);
-        $second = $this->adapter($retry);
-        $second->pendingFile = $file;
-        $this->assertTrue($second->registerDomain(enom_test_domain()));
-        $this->assertCount(1, $retry->calls);
-        $this->assertSame('GetDomainInfo', $retry->calls[0][2]['body']['command']);
-        $this->assertSame(1, count(array_filter(
-            $client->calls,
-            static fn (array $call): bool => ($call[2]['body']['command'] ?? '') === 'Purchase'
-        )));
-        unlink($file);
+        $this->assertTrue($this->adapter($retry)->registerDomain(enom_test_domain()));
+        $this->assertSame(['GetDomainInfo'], $this->commands($retry));
+        $this->assertSame(['Check', 'Purchase'], $this->commands($client));
     }
 
     public function testCronSendsTheConfiguredEndUserIp(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
+        $client = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200']);
         $this->adapter($client)->registerDomain(enom_test_domain());
-        $this->assertSame('203.0.113.10', $client->calls[0][2]['body']['EndUserIP']);
-    }
-}
-
-final class CapturingBoxLog extends Box_Log
-{
-    /** @var list<string> */
-    public array $errors = [];
-
-    /** @var list<string> */
-    public array $warnings = [];
-
-    public function err(string $message): void
-    {
-        $this->errors[] = $message;
+        $this->assertSame('203.0.113.10', $this->paidBody($client)['EndUserIP']);
     }
 
-    public function warning(string $message): void
+    private function premiumAdapter(FakeEnomClient $client, string $url = 'https://tajhost.com/contact'): Registrar_Adapter_Enom
     {
-        $this->warnings[] = $message;
+        $adapter = new Registrar_Adapter_Enom([
+            'uid' => 'fixture-user',
+            'pw' => 'fixture-pass',
+            'end_user_ip' => '203.0.113.10',
+            'premium_contact_url' => $url,
+        ]);
+        $adapter->setHttpClient($client);
+        $adapter->pendingFile = $this->ledger;
+
+        return $adapter;
+    }
+
+    private function assertPremiumRefusal(Registrar_Exception $e, string $url = 'https://tajhost.com/contact'): void
+    {
+        $this->assertSame('Premium domain — price on request. Contact us: ' . $url, $e->getMessage());
+        $this->assertSame(Registrar_Adapter_Enom::PREMIUM_ERROR_CODE, $e->getCode());
+    }
+
+    public function testPremiumAvailableNameIsNotReportedAsAvailable(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-premium.xml')]);
+        $log = new CapturingBoxLog();
+        $adapter = $this->premiumAdapter($client);
+        $adapter->setLog($log);
+        try {
+            $adapter->isDomainAvailable(enom_test_domain());
+            $this->fail('a premium name was reported as available');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+        $this->assertSame(['Check'], $this->commands($client));
+        $this->assertStringContainsString('price=999.00', implode("\n", $log->warnings));
+    }
+
+    public function testNormalAvailableNameIsAvailable(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-free.txt')]);
+        $this->assertTrue($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+    }
+
+    public function testTakenNameIsNotAvailable(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-taken.xml')]);
+        $this->assertFalse($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+    }
+
+    public function testTakenPremiumNameIsNotAvailableAndDoesNotThrow(): void
+    {
+        $client = $this->body(['ErrCount' => '0', 'RRPCode' => '211', 'IsPremiumName' => 'true', 'PremiumPrice' => '500.00']);
+        $this->assertFalse($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+    }
+
+    public function testAMissingPremiumFlagOnAValidReplyIsNotPremium(): void
+    {
+        $client = $this->body(['ErrCount' => '0', 'RRPCode' => '210', 'Done' => 'true']);
+        $this->assertTrue($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+
+        $paid = $this->paid(['ErrCount' => '0', 'Done' => 'true', 'RRPCode' => '200'], 'check-free.txt');
+        $this->assertTrue($this->premiumAdapter($paid)->registerDomain(enom_test_domain()));
+    }
+
+    public function testAMissingPremiumFlagWithoutAResultCodeIsNotAvailableAndNotBought(): void
+    {
+        $client = $this->body(['ErrCount' => '0', 'Done' => 'true']);
+        $this->assertFalse($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+
+        $paid = new FakeEnomClient(["ErrCount=0\nDone=true\n", "ErrCount=0\nDone=true\nRRPCode=200\n"]);
+        try {
+            $this->premiumAdapter($paid)->registerDomain(enom_test_domain());
+            $this->fail('a Check without a result code allowed a Purchase');
+        } catch (Registrar_Exception $e) {
+            $this->assertSame('The premium status of this domain could not be confirmed. Please contact support.', $e->getMessage());
+        }
+        $this->assertSame(['Check'], $this->commands($paid));
+    }
+
+    public function testEapNameIsRefused(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-eap.xml')]);
+        try {
+            $this->premiumAdapter($client)->isDomainAvailable(enom_test_domain());
+            $this->fail('an EAP name was reported as available');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+    }
+
+    public function testVersionTwoPremiumReplyIsNeverSold(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-v2-premium.xml')]);
+        $this->assertFalse($this->premiumAdapter($client)->isDomainAvailable(enom_test_domain()));
+
+        $paid = new FakeEnomClient([enom_fixture('check-v2-premium.xml'), "ErrCount=0\nDone=true\nRRPCode=200\n"]);
+        $this->expectException(Registrar_Exception::class);
+        try {
+            $this->premiumAdapter($paid)->registerDomain(enom_test_domain());
+        } finally {
+            $this->assertSame(['Check'], $this->commands($paid));
+        }
+    }
+
+    public function testPremiumRegistrationNeverSendsPurchase(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-premium.xml'), "ErrCount=0\nDone=true\nRRPCode=200\n"]);
+        try {
+            $this->premiumAdapter($client)->registerDomain(enom_test_domain());
+            $this->fail('a premium name was purchased');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+        $this->assertSame(['Check'], $this->commands($client));
+    }
+
+    public function testPremiumTransferNeverSendsTpCreateOrder(): void
+    {
+        $client = new FakeEnomClient([
+            "ErrCount=0\nRRPCode=211\nIsPremiumName=true\nPremiumPrice=2500.00\nDone=true\n",
+            "ErrCount=0\nDone=true\nTransferOrderID=5\n",
+        ]);
+        try {
+            $this->premiumAdapter($client)->transferDomain(enom_test_domain());
+            $this->fail('a premium transfer was ordered');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+        $this->assertSame(['Check'], $this->commands($client));
+    }
+
+    public function testATakenPremiumNameIsRefusedByTheTransferCheck(): void
+    {
+        $client = $this->body(['ErrCount' => '0', 'RRPCode' => '211', 'IsPremiumName' => 'true', 'PremiumPrice' => '500.00']);
+        $log = new CapturingBoxLog();
+        $adapter = $this->premiumAdapter($client);
+        $adapter->setLog($log);
+        try {
+            $adapter->isDomaincanBeTransferred(enom_test_domain());
+            $this->fail('a premium name passed the transfer check');
+        } catch (Registrar_Exception $e) {
+            $this->assertPremiumRefusal($e);
+        }
+        $this->assertSame(['Check'], $this->commands($client));
+        $this->assertStringContainsString('refused before transfer check', implode("\n", $log->warnings));
+    }
+
+    public function testTheTransferCheckForNormalNames(): void
+    {
+        $this->assertTrue($this->premiumAdapter(new FakeEnomClient([enom_fixture('check-taken.xml')]))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter(new FakeEnomClient([enom_fixture('check-free.txt')]))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertTrue($this->premiumAdapter($this->body(['ErrCount' => '0', 'Available' => 'false']))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter($this->body(['ErrCount' => '0', 'Done' => 'true']))->isDomaincanBeTransferred(enom_test_domain()));
+        $this->assertFalse($this->premiumAdapter(new FakeEnomClient(["ErrCount=1\nErr1=Service unavailable\n"]))->isDomaincanBeTransferred(enom_test_domain()));
+    }
+
+    public function testAVersionTwoPremiumNameIsRefusedByTheTransferCheck(): void
+    {
+        $this->expectException(Registrar_Exception::class);
+        $this->expectExceptionCode(Registrar_Adapter_Enom::PREMIUM_ERROR_CODE);
+        $this->premiumAdapter(new FakeEnomClient([enom_fixture('check-v2-premium.xml')]))->isDomaincanBeTransferred(enom_test_domain());
+    }
+
+    public function testACheckErrorBeforePurchaseSendsNoPurchase(): void
+    {
+        $client = new FakeEnomClient(["ErrCount=1\nErr1=Service unavailable\n", "ErrCount=0\nDone=true\nRRPCode=200\n"]);
+        $this->expectException(Registrar_Exception::class);
+        try {
+            $this->premiumAdapter($client)->registerDomain(enom_test_domain());
+        } finally {
+            $this->assertSame(['Check'], $this->commands($client));
+        }
+    }
+
+    public function testPremiumMessageWithoutAContactUrl(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-premium.xml')]);
+        try {
+            $this->premiumAdapter($client, '')->isDomainAvailable(enom_test_domain());
+            $this->fail('a premium name was reported as available');
+        } catch (Registrar_Exception $e) {
+            $this->assertSame('Premium domain — price on request. Please contact us.', $e->getMessage());
+        }
+    }
+
+    public function testANonHttpContactUrlIsIgnored(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('check-premium.xml')]);
+        try {
+            $this->premiumAdapter($client, 'javascript:alert(1)')->isDomainAvailable(enom_test_domain());
+            $this->fail('a premium name was reported as available');
+        } catch (Registrar_Exception $e) {
+            $this->assertSame('Premium domain — price on request. Please contact us.', $e->getMessage());
+        }
+    }
+
+    public function testTheContactUrlIsARegistrarSetting(): void
+    {
+        $form = Registrar_Adapter_Enom::getConfig()['form'];
+        $this->assertArrayHasKey('premium_contact_url', $form);
+        $this->assertFalse($form['premium_contact_url'][1]['required']);
+    }
+
+    public function testRetailPricingReadsEveryTldFromTheDocumentedTextReply(): void
+    {
+        foreach (['pe_getretailpricing.txt', 'pe_getretailpricing-colon.txt'] as $fixture) {
+            $client = new FakeEnomClient([enom_fixture($fixture)]);
+            $rows = $this->adapter($client)->getRetailPricing();
+            $body = $client->calls[0][2]['body'];
+            $this->assertSame('PE_GetRetailPricing', $body['command']);
+            $this->assertSame('1', $body['TLDOnly']);
+            $this->assertSame('1', $body['Years']);
+            $this->assertCount(2, $rows, $fixture);
+            $this->assertSame([
+                'tld' => 'com',
+                'register' => '12.00',
+                'register_enabled' => 'true',
+                'renew' => '18.00',
+                'renew_enabled' => 'true',
+                'transfer' => '22.00',
+                'transfer_enabled' => 'true',
+                'cost_register' => '8.95',
+                'cost_renew' => '8.95',
+                'cost_transfer' => '8.95',
+            ], $rows[0], $fixture);
+            $this->assertSame('net', $rows[1]['tld']);
+            $this->assertSame('10.21', $rows[1]['renew']);
+            $this->assertSame('9.00', $rows[1]['cost_transfer']);
+        }
+    }
+
+    public function testRetailPricingWithoutDoneIsRefused(): void
+    {
+        $client = new FakeEnomClient(["ErrCount=0\ntld1=com\nregisterprice1=12.00\n"]);
+        $this->expectException(Registrar_Exception::class);
+        $this->expectExceptionMessage('PE_GetRetailPricing was not completed');
+        $this->adapter($client)->getRetailPricing();
+    }
+
+    public function testRetailPricingWithoutRowsIsRefused(): void
+    {
+        $client = new FakeEnomClient(["ErrCount=0\nDone=true\nCommand=PE_GETRETAILPRICING\n"]);
+        $this->expectException(Registrar_Exception::class);
+        $this->expectExceptionMessage('PE_GetRetailPricing returned no TLD rows');
+        $this->adapter($client)->getRetailPricing();
+    }
+
+    public function testProductCostReadsTheDocumentedPrice(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('pe_getproductprice.txt')]);
+        $this->assertSame('8.95', $this->adapter($client)->getProductCost('.COM', 16));
+        $body = $client->calls[0][2]['body'];
+        $this->assertSame('PE_GetProductPrice', $body['command']);
+        $this->assertSame('16', $body['ProductType']);
+        $this->assertSame('com', $body['TLD']);
+    }
+
+    public function testProductCostRefusesANonDomainProduct(): void
+    {
+        $client = new FakeEnomClient([enom_fixture('pe_getproductprice.txt')]);
+        try {
+            $this->adapter($client)->getProductCost('com', 72);
+            $this->fail('a non-domain product type was sent');
+        } catch (Registrar_Exception $e) {
+            $this->assertStringContainsString('only reads domain', $e->getMessage());
+        }
+        $this->assertSame([], $client->calls);
     }
 }
 

@@ -1,10 +1,28 @@
 # Changelog
 
+## 1.0.5
+
+- Premium names are never sold automatically. `Check` reads `IsPremiumName` and `IsEAP` (and `IsPremium` in a version 2 reply). An available premium or EAP name is not reported as available: the client sees "Premium domain — price on request. Contact us: <link>" with error code `3005`. Staff see the name and Enom's premium price in the log.
+- Register and transfer run `Check` again just before `Purchase` or `TP_CreateOrder`. A premium or EAP name, a `Check` error, or a `Check` reply without a result code stops the order, and the paid command is not sent.
+- The transfer check refuses a premium or EAP name with the same message, whether or not it is registered. FOSSBilling runs that check in `guest/servicedomain/can_be_transferred` and again when a transfer is ordered, so a premium transfer cannot be ordered or paid for. A `Check` reply without a result code is not transferable.
+- Arabic entries for the three premium messages are in `docs/locale/ar_SA.po`, to merge into the install's `locale/ar_SA/LC_MESSAGES/messages.mo`.
+- New registrar setting **Premium contact URL**. Only an http or https address is used. Without one, the message ends with "Please contact us."
+- Two read-only methods for the Enom Tools module: `getRetailPricing()` (`PE_GetRetailPricing`, `TLDOnly=1`, `Years=1`, requires `Done=true`) and `getProductCost()` (`PE_GetProductPrice` for product types 10, 16 and 19 only). They send no write command.
+- New: a paid-order record. No earlier release had one. `Purchase`, `Extend` and `TP_CreateOrder` are reserved in `enom-paid-pending.json` under `PATH_DATA` before they are sent. The record is written under an exclusive lock (`enom-paid-pending.json.lock`), to a temporary file that is then renamed over the old one, and every write is checked. If the record cannot be read, parsed or written, the paid command is not sent. The record key covers the Enom login, live or test mode, the command and the domain; the login is stored only as a hash, and the token is never stored.
+- Every transport error on a paid command, a non-2xx status, and a reply that does not prove the order mean "outcome unknown": the record stays, the command is not sent again, and the admin sees "needs manual reconciliation". Only an explicit Enom refusal (`ErrCount` above 0) clears the reservation.
+- An existing record is reconciled, never resent. A renewal is accepted only when `GetDomainInfo` shows the domain in this account with an expiry at least the requested years after the expiry read before the send; `renewDomain` reads that expiry first and sends nothing without it. A registration is accepted only when `GetDomainInfo` shows it registered, paid and owned by this login, with an expiry the ordered years after the reservation. A transfer is accepted only when `TP_GetDetailsByDomain` lists a non-zero order dated since the reservation with an open or completed status. An `OrderID` alone is never proof. A record older than 30 days is never reconciled automatically.
+- A paid command counts as done only with `Done=true`, no unknown `RRPCode` (200 and 1300 are accepted), and `RRPCode` 200/1300 or a non-zero order id. `TP_CreateOrder` always needs a non-zero transfer order id. `210` is no longer accepted as a write result.
+- Replies are stricter for every command: `ErrCount` must be a non-negative integer, error text with `ErrCount=0`, `Done` other than true, and an error count with a success code are refused. A JSON reply is refused; Enom documents text, HTML and XML only. Boolean values are also read correctly by the key lookups.
+- `Check` before `Purchase` must return `RRPCode` 210 and before `TP_CreateOrder` 211 (or a readable `Available` flag). Any other code stops the order. The transfer check counts only 211 as transferable.
+- The Enom API token setting is marked `secret`, so FOSSBilling 0.8.9 masks it in `registrar_get` and the admin form.
+- The token, `password`, `AuthCode`, `EPPCode` and `AuthInfoN` values are masked by name in any case and position, and every value sent in the session is masked by value, in every log line and in Enom error text returned as an exception.
+- Arabic entries for the five new paid-order messages are in `docs/locale/ar_SA.po`.
+
 ## 1.0.4
 
 - Purchase, Extend, TP_CreateOrder, and ModifyNS fail closed unless Enom reports completion. A transfer order id still counts as completion when Done is omitted.
 - A non-2xx HTTP status is a transport error and is not parsed as success.
-- A timeout during Purchase or Extend looks the domain up with GetDomainInfo once and logs the OrderID. The paid command is not sent again.
+- A timeout during Purchase or Extend looks the domain up with GetDomainInfo once and logs the OrderID. Nothing is stored: a later retry from FOSSBilling sends the paid command again. 1.0.5 replaces this with the paid-order record.
 - **EndUserIP for cron** is required. Cron and command-line purchases and renewals send that address. A browser request uses the visitor IP. After upgrading, fill that field in the Enom registrar settings, or cron renewals fail.
 - A purchase with fewer than two nameservers sends `UseDNS=default`. A delegation update with fewer than two nameservers is refused.
 - `php bin/package.php` builds `enom-<version>.zip` for the extensions directory: `library/Registrar/Adapter/Enom.php` at the archive root, documentation under `docs/`, and a generic `icon.svg`. There is no `src/` prefix and no wrapping folder. Directory entries are mode `0755` and files are mode `0644`.

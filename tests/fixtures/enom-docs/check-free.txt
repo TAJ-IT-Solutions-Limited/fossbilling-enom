@@ -1,0 +1,11 @@
+;URL Interface
+;Machine is SJL0VWRESELL_T
+;Encoding Type is utf-8
+DomainName=example.com
+RRPCode=210
+RRPText=Domain available
+IsPremiumName=false
+PremiumPrice=0
+Command=CHECK
+ErrCount=0
+Done=true

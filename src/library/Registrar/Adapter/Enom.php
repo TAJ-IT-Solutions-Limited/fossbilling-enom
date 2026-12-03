@@ -9,17 +9,55 @@ declare(strict_types=1);
  *   src/library/Registrar/Adapter/Enom.php
  * Class name must be {@see Registrar_Adapter_Enom} (file Enom.php).
  *
- * Enom’s default reply is key=value text (often preceded by `;URL Interface` comments),
- * not JSON. This adapter accepts text, XML, HTML, and JSON. Admin test: GetBalance.
+ * Enom’s default reply is key=value text (often preceded by `;URL Interface` comments).
+ * This adapter accepts the documented text, XML and HTML replies. A JSON reply is
+ * refused: Enom does not document it, and its booleans would bypass the text checks.
+ * Admin test: GetBalance.
  *
  * @see https://www.enom.com/API/docs/
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-11-12-enom-1.0.4';
+    public const ADAPTER_BUILD = '2026-12-03-enom-1.0.5';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
+
+    /** RRPCode values that mean a write was accepted: 200 done, 1300 queued. */
+    private const WRITE_OK_CODES = ['200', '1300'];
+
+    /**
+     * TP_GetDetailsByDomain StatusID values of a transfer order that is open or done.
+     * Every other documented value is a cancellation.
+     *
+     * @see https://api.enom.com/docs/tp_getdetailsbydomain
+     */
+    private const TRANSFER_OPEN_STATUSES = ['0', '5', '9', '10', '11', '12', '13', '14', '28', '29', '35', '100'];
+
+    private const PAID_RECORD_VERSION = 2;
+
+    /** A record older than this is never reconciled automatically. */
+    private const PAID_RECORD_MAX_AGE = 30 * 86400;
+
+    public const MSG_PAID_RECORD_FAILED = 'The paid-order record could not be read or saved, so :command was not sent. Check that the FOSSBilling data folder is writable.';
+
+    public const MSG_PAID_NOT_CONFIRMED = 'Enom did not confirm :command for :domain. It was not sent again and needs manual reconciliation in the Enom account.';
+
+    public const MSG_PAID_PENDING = 'An earlier :command for :domain is not confirmed. It was not sent again and needs manual reconciliation in the Enom account.';
+
+    public const MSG_RENEW_NO_EXPIRY = 'The current expiry date of :domain could not be read from Enom, so the renewal was not sent.';
+
+    public const MSG_NOT_AVAILABLE = 'Enom reports that :domain cannot be ordered this way, so the order was not sent.';
+
+    /**
+     * PE_GetProductPrice product types for one year of a domain.
+     * 10 registration, 16 renewal, 19 transfer.
+     *
+     * @var list<int>
+     */
+    private const DOMAIN_PRODUCT_TYPES = [10, 16, 19];
+
+    public const PREMIUM_ERROR_CODE = 3005;
 
     /**
      * Sent only for countries that have no postal-code system.
@@ -44,12 +82,22 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      */
     public string $pendingFile = '';
 
+    /** How long a paid command waits for another one to release the record. */
+    public float $pendingLockSeconds = 10.0;
+
+    /** Why the last request failed: transport, reply (unreadable or contradictory), or api (Enom ErrCount above 0). */
+    private string $lastFailure = '';
+
+    /** @var list<string> Token and auth codes sent in this session, removed from every log line and error. */
+    private array $sentSecrets = [];
+
     /** @var array<string, mixed> */
     private array $config = [
         'uid' => '',
         'pw' => '',
         'sandbox' => false,
         'end_user_ip' => '',
+        'premium_contact_url' => '',
     ];
 
     /** @var object|null Test double. Production uses the parent HTTP client. */
@@ -82,6 +130,14 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
         if (isset($options['end_user_ip']) && is_string($options['end_user_ip'])) {
             $this->config['end_user_ip'] = trim($options['end_user_ip']);
+        }
+
+        if (isset($options['premium_contact_url']) && is_string($options['premium_contact_url'])) {
+            $url = trim($options['premium_contact_url']);
+            $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+            if (filter_var($url, FILTER_VALIDATE_URL) !== false && in_array($scheme, ['http', 'https'], true)) {
+                $this->config['premium_contact_url'] = $url;
+            }
         }
     }
 
@@ -133,6 +189,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                         'label' => 'Enom API token',
                         'description' => 'Enom API token (the pw parameter). Never logged or returned in errors.',
                         'required' => true,
+                        'secret' => true,
                     ],
                 ],
                 'end_user_ip' => [
@@ -143,48 +200,152 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                         'required' => false,
                     ],
                 ],
+                'premium_contact_url' => [
+                    'text',
+                    [
+                        'label' => 'Premium contact URL',
+                        'description' => 'Shown to the client when a name is premium. Premium names are never sold automatically. Use an http or https address.',
+                        'required' => false,
+                    ],
+                ],
             ],
         ];
     }
 
     /**
      * Whether the SLD is available for new registration on this TLD.
+     *
+     * A premium or EAP name is never reported as available. FOSSBilling 0.8.9 reads only a
+     * bool here, so the client message travels in a Registrar_Exception.
      */
     public function isDomainAvailable(Registrar_Domain $domain): bool
     {
-        $sld = $domain->getSld();
-        $tld = ltrim((string) $domain->getTld(false), '.');
-        $data = $this->_makeRequest('Check', [
-            'SLD' => $sld,
-            'TLD' => $tld,
-        ]);
+        $data = $this->_check($domain);
 
         // Enom suffixes the keys (RRPCode1, Available1) only when several domains are
         // checked in one call, but some accounts index even a single-domain reply.
         // Read both shapes so availability never silently reports "not available".
+        $available = false;
         $code = $this->_firstKey($data, ['RRPCode', 'RRPCode1']);
         if ($code !== null) {
-            return (int) $code === 210;
+            $available = trim($code) === '210';
+        } else {
+            $flag = $this->_firstKey($data, ['Available', 'Available1']);
+            $available = $flag !== null && filter_var($flag, FILTER_VALIDATE_BOOLEAN);
         }
 
-        $available = $this->_firstKey($data, ['Available', 'Available1']);
-        if ($available !== null) {
-            return filter_var($available, FILTER_VALIDATE_BOOLEAN);
+        if ($available && $this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, 'Check');
+
+            throw $this->_premiumException();
         }
 
-        return false;
+        return $available;
+    }
+
+    /**
+     * Retail and cost of one year of every domain product, read with PE_GetRetailPricing.
+     * Read-only. Values are returned as Enom sent them; the caller validates them.
+     *
+     * @see https://api.enom.com/docs/pe_getretailpricing
+     *
+     * @return list<array<string, string>>
+     */
+    public function getRetailPricing(): array
+    {
+        $data = $this->_makeRequest('PE_GetRetailPricing', [
+            'TLDOnly' => '1',
+            'Years' => '1',
+        ]);
+        if (!$this->_isTrue($data['Done'] ?? null)) {
+            throw new Registrar_Exception('PE_GetRetailPricing was not completed');
+        }
+
+        $lower = [];
+        foreach ($data as $key => $value) {
+            if (is_string($key) && (is_string($value) || is_numeric($value))) {
+                $lower[strtolower($key)] = trim((string) $value);
+            }
+        }
+
+        $fields = [
+            'tld' => 'tld',
+            'register' => 'registerprice',
+            'register_enabled' => 'registerenabled',
+            'renew' => 'renewprice',
+            'renew_enabled' => 'renewenabled',
+            'transfer' => 'transferprice',
+            'transfer_enabled' => 'transferenabled',
+            'cost_register' => 'resellerpricereg',
+            'cost_renew' => 'resellerpricerenew',
+            'cost_transfer' => 'resellerpricetran',
+            'min_years' => 'minimumregistration',
+        ];
+        $rows = [];
+        for ($i = 1; isset($lower['tld' . $i]); ++$i) {
+            $row = [];
+            foreach ($fields as $name => $key) {
+                if (isset($lower[$key . $i])) {
+                    $row[$name] = $lower[$key . $i];
+                }
+            }
+            $rows[] = $row;
+        }
+        if ($rows === []) {
+            throw new Registrar_Exception('PE_GetRetailPricing returned no TLD rows');
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Cost of one year of a domain product, read with PE_GetProductPrice. Read-only.
+     *
+     * @see https://api.enom.com/docs/pe_getproductprice
+     */
+    public function getProductCost(string $tld, int $productType): ?string
+    {
+        if (!in_array($productType, self::DOMAIN_PRODUCT_TYPES, true)) {
+            throw new Registrar_Exception('PE_GetProductPrice only reads domain registration, renewal and transfer');
+        }
+        $data = $this->_makeRequest('PE_GetProductPrice', [
+            'ProductType' => (string) $productType,
+            'TLD' => ltrim(strtolower(trim($tld)), '.'),
+            'Years' => '1',
+        ]);
+        $price = $this->_firstKey($data, ['price', 'Price']);
+        if ($price === null) {
+            $price = $this->_deepKey($data, ['price', 'Price']);
+        }
+
+        return $price === null || trim($price) === '' ? null : trim($price);
     }
 
     /**
      * Best-effort: if the name is not available for new registration, assume it may be eligible for transfer.
      */
+    /**
+     * FOSSBilling calls this from guest/servicedomain/can_be_transferred and again when a
+     * transfer is ordered, so a premium name is refused here before the client can pay.
+     */
     public function isDomaincanBeTransferred(Registrar_Domain $domain): bool
     {
         try {
-            return !$this->isDomainAvailable($domain);
+            $data = $this->_check($domain);
         } catch (Registrar_Exception) {
             return false;
         }
+        if ($this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, 'transfer check');
+
+            throw $this->_premiumException();
+        }
+        $code = $this->_firstKey($data, ['RRPCode', 'RRPCode1']);
+        if ($code !== null) {
+            return trim($code) === '211';
+        }
+
+        return $this->_checkFlag($data) === false;
     }
 
     /**
@@ -217,17 +378,19 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $ns = $this->_nameserverParams($domain);
         if (count($ns) < 2) {
             $params['UseDNS'] = 'default';
-            $this->getLog()->warning(
+            $this->_log(
+                'warning',
                 'Enom Purchase nameserver count for ' . $domain->getName() . ': ' . count($ns)
             );
         } else {
             $params = array_merge($params, $ns);
         }
 
-        if ($this->resumePaid('Purchase', $params)) {
-            return true;
-        }
-        $this->_assertDone($this->_makeRequest('Purchase', $params), 'Purchase');
+        $this->_sendPaid('Purchase', $params, $domain, (int) $params['NumYears'], function () use ($domain): array {
+            $this->_refusePremium($domain, 'Purchase');
+
+            return [];
+        });
 
         return true;
     }
@@ -254,16 +417,21 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         if ($contact) {
             $params = array_merge($params, $this->_transferRegistrantParams($contact));
         }
-        $data = $this->_makeRequest('TP_CreateOrder', $params);
-        $orderId = $this->_transferOrderId($data);
-        if ($this->_transferAwaitingConsent($data)) {
-            $this->getLog()->info('Enom TP_CreateOrder pending consent id=' . $orderId);
+        $data = $this->_sendPaid('TP_CreateOrder', $params, $domain, 0, function () use ($domain): array {
+            $this->_refusePremium($domain, 'TP_CreateOrder');
+
+            return [];
+        });
+        if ($data === []) {
             return true;
         }
-        $this->_assertDone($data, 'TP_CreateOrder');
-        if ($orderId !== '') {
-            $this->getLog()->info('Enom TP_CreateOrder id=' . $orderId);
+        $orderId = $this->_transferOrderId($data);
+        if ($this->_transferAwaitingConsent($data)) {
+            $this->_log('info', 'Enom TP_CreateOrder pending consent id=' . $orderId);
+
+            return true;
         }
+        $this->_log('info', 'Enom TP_CreateOrder id=' . $orderId);
 
         return true;
     }
@@ -279,10 +447,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             'NumYears' => $domain->getRegistrationPeriod() ?: 1,
             'EndUserIP' => $this->_endUserIp(),
         ];
-        if ($this->resumePaid('Extend', $extend)) {
-            return true;
-        }
-        $this->_assertDone($this->_makeRequest('Extend', $extend), 'Extend');
+        $this->_sendPaid('Extend', $extend, $domain, (int) $extend['NumYears'], function () use ($domain): array {
+            return ['expiry_before' => $this->_expiryBeforeRenewal($domain)];
+        });
 
         return true;
     }
@@ -378,7 +545,8 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                 'EndUserIP' => $this->_endUserIp(),
             ]);
         } catch (Registrar_Exception $e) {
-            $this->getLog()->warning(
+            $this->_log(
+                'warning',
                 'Enom GetAuthCode failed for ' . $domain->getName() . ': ' . $e->getMessage()
                 . '. Retrieve it in the Enom control panel or send it with SynchAuthInfo.'
             );
@@ -391,7 +559,8 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             return trim($auth);
         }
 
-        $this->getLog()->warning(
+        $this->_log(
+            'warning',
             'Enom GetAuthCode returned no auth code for ' . $domain->getName()
             . '. Retrieve it in the Enom control panel or send it with SynchAuthInfo.'
         );
@@ -496,6 +665,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     private function _makeRequest(string $command, array $params = []): array
     {
         $this->lastHttpMeta = [];
+        $this->lastFailure = '';
         $base = $this->_apiBaseUrl();
 
         $query = array_merge(
@@ -507,9 +677,15 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             ],
             $params
         );
+        foreach ($query as $key => $value) {
+            if (preg_match('/^(?:pw|authinfo\d*|authcode|eppcode)$/i', (string) $key) === 1 && is_string($value) && strlen(trim($value)) >= 4) {
+                $this->sentSecrets[] = trim($value);
+            }
+        }
+        $this->sentSecrets = array_values(array_unique($this->sentSecrets));
 
         $host = parse_url($base, PHP_URL_HOST);
-        $this->getLog()->debug('Enom API [' . self::ADAPTER_BUILD . '] POST ' . $command . ' host=' . (is_string($host) ? $host : ''));
+        $this->_log('debug', 'Enom API [' . self::ADAPTER_BUILD . '] POST ' . $command . ' host=' . (is_string($host) ? $host : ''));
 
         $client = $this->getHttpClient()->withOptions(['timeout' => 90]);
         $body = '';
@@ -522,35 +698,55 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             $ct = $headers['content-type'][0] ?? $headers['Content-Type'][0] ?? '';
             $this->lastHttpMeta['content_type'] = is_string($ct) ? $ct : '';
         } catch (\Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface $e) {
-            $this->getLog()->err('Enom HTTP error: ' . $e->getMessage());
+            $this->lastFailure = 'transport';
+            $this->_log('err', 'Enom HTTP error: ' . $e->getMessage());
             throw new Registrar_Exception('Enom HTTP request failed');
         } catch (\Throwable $e) {
-            if ($this->paidCommandTimedOut($command, $e)) {
-                $this->notePaidTimeout($command, $params);
-            }
-            $this->getLog()->err('Enom transport error: ' . $e->getMessage());
+            $this->lastFailure = 'transport';
+            $this->_log('err', 'Enom transport error for ' . $command . ': ' . $e->getMessage());
             throw new Registrar_Exception('Enom request failed');
         }
 
         $status = (int) ($this->lastHttpMeta['http_status'] ?? 0);
         if ($status < 200 || $status >= 300) {
-            $this->getLog()->err('Enom HTTP status ' . $status . ' for ' . $command);
+            $this->lastFailure = 'transport';
+            $this->_log('err', 'Enom HTTP status ' . $status . ' for ' . $command);
             throw new Registrar_Exception('Enom HTTP request failed');
         }
 
+        $this->lastFailure = 'reply';
         $flat = $this->_parseEnomBody($body);
+        $unexpected = function (string $why) use ($body): Registrar_Exception {
+            $this->_log('err', 'Enom unexpected response (' . $why . '): ' . ($this->lastHttpMeta['body_snippet'] ?? $this->_bodySnippet($body)));
 
-        if (!is_array($flat) || !array_key_exists('ErrCount', $flat)) {
-            $this->getLog()->err('Enom unexpected response: ' . ($this->lastHttpMeta['body_snippet'] ?? $this->_bodySnippet($body)));
-            throw new Registrar_Exception('unexpected response: check credentials / IP allow-list / WAF');
+            return new Registrar_Exception('unexpected response: check credentials / IP allow-list / WAF');
+        };
+
+        $rawCount = $flat['ErrCount'] ?? null;
+        if (!is_string($rawCount) || preg_match('/^\d{1,3}$/', trim($rawCount)) !== 1) {
+            throw $unexpected('ErrCount is not a count');
         }
+        $errCount = (int) trim($rawCount);
+        $rrp = $this->_firstKey($flat, ['RRPCode']);
 
-        $errCount = (int) $flat['ErrCount'];
         if ($errCount > 0) {
-            $msg = $this->_enomErrorMessage($flat);
-            $this->getLog()->err('Enom API error: ' . $msg);
+            if ($rrp !== null && in_array(trim($rrp), self::WRITE_OK_CODES, true)) {
+                throw $unexpected('an error with a success code');
+            }
+            $this->lastFailure = 'api';
+            $msg = $this->_redactSecrets($this->_enomErrorMessage($flat));
+            $this->_log('err', 'Enom API error: ' . $msg);
             throw new Registrar_Exception($msg);
         }
+
+        if ($this->_enomErrorMessage($flat, '') !== '') {
+            throw $unexpected('error text with ErrCount 0');
+        }
+        if (array_key_exists('Done', $flat) && !$this->_isTrue($flat['Done'])) {
+            throw $unexpected('Done is not true');
+        }
+
+        $this->lastFailure = '';
 
         /** @var array<string, mixed> $flat */
         return $flat;
@@ -579,11 +775,11 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
         $normalized = $this->_normalizeEnomBody($body);
 
-        $decoded = json_decode($normalized, true);
-        if (is_array($decoded)) {
+        if (is_array(json_decode($normalized, true))) {
             $this->lastHttpMeta['parsed_as'] = 'json';
+            $this->_log('err', 'Enom JSON reply refused [' . self::ADAPTER_BUILD . '] snippet=' . $snippet);
 
-            return $this->_flattenEnom($decoded);
+            throw new Registrar_Exception('unexpected response: check credentials / IP allow-list / WAF');
         }
 
         $trim = ltrim($normalized);
@@ -617,7 +813,8 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
         $status = $this->lastHttpMeta['http_status'] ?? 0;
         $ctype = $this->lastHttpMeta['content_type'] ?? '';
-        $this->getLog()->err(
+        $this->_log(
+            'err',
             'Enom unexpected response [' . self::ADAPTER_BUILD . '] HTTP ' . $status
             . ' content-type=' . $ctype . ' snippet=' . $snippet
         );
@@ -752,7 +949,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /**
      * @param array<string, mixed> $flat
      */
-    private function _enomErrorMessage(array $flat): string
+    private function _enomErrorMessage(array $flat, string $default = 'Enom API reported an error'): string
     {
         $msg = '';
         $nested = $flat['errors'] ?? $flat['Errors'] ?? null;
@@ -774,11 +971,8 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                 $msg .= ($msg !== '' ? '; ' : '') . $flat[$ek];
             }
         }
-        if ($msg === '') {
-            $msg = 'Enom API reported an error';
-        }
 
-        return $msg;
+        return $msg === '' ? $default : $msg;
     }
 
     private function _bodySnippet(string $body): string
@@ -794,11 +988,32 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         return 'bytes=' . $len . ' ' . $one;
     }
 
+    /**
+     * Masks the token and auth codes by name (pw, password, AuthCode, EPPCode, AuthInfoN) in
+     * any case and position, then every value this session sent under those names.
+     */
     private function _redactSecrets(string $s): string
     {
-        $s = preg_replace('/([?&](?:PW|pw|Password|password)=)[^&\s]*/i', '$1***', $s) ?? $s;
+        $s = preg_replace(
+            '/\b(pw|password|auth_?code|epp_?code|auth_?info\d*)("?\s*(?:=|:|%3D)\s*"?)[^&\s"\'<>|;,]+/i',
+            '$1$2***',
+            $s
+        ) ?? $s;
+        $secrets = $this->sentSecrets;
+        if (is_string($this->config['pw']) && strlen($this->config['pw']) >= 4) {
+            $secrets[] = $this->config['pw'];
+        }
+        usort($secrets, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+        foreach ($secrets as $secret) {
+            $s = str_ireplace([$secret, rawurlencode($secret)], '***', $s);
+        }
 
         return $s;
+    }
+
+    private function _log(string $level, string $message): void
+    {
+        $this->getLog()->{$level}($this->_redactSecrets($message));
     }
 
     /**
@@ -815,150 +1030,592 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             }
         }
         $rrpOk = false;
-        if (isset($data['RRPCode']) && $data['RRPCode'] !== '') {
-            $code = (int) $data['RRPCode'];
-            if (!in_array($code, [200, 210, 1300], true)) {
+        $code = $this->_firstKey($data, ['RRPCode']);
+        if ($code !== null) {
+            if (!in_array(trim($code), self::WRITE_OK_CODES, true)) {
                 throw new Registrar_Exception($action . ' was refused');
             }
             $rrpOk = true;
-            if ($code === 1300) {
+            if (trim($code) === '1300') {
                 $orderId = $this->_firstKey($data, ['OrderID', 'orderid']);
-                $this->getLog()->info('Enom ' . $action . ' queued RRPCode=1300 order=' . (string) $orderId);
+                $this->_log('info', 'Enom ' . $action . ' queued RRPCode=1300 order=' . (string) $orderId);
             }
         }
         if (in_array($action, self::WRITE_COMMANDS, true) && !$doneOk && !$rrpOk) {
-            if ($action === 'TP_CreateOrder' && $this->_transferOrderId($data) !== '') {
-                return;
-            }
             throw new Registrar_Exception($action . ' was not completed');
         }
     }
 
-    private function paidCommandTimedOut(string $command, \Throwable $error): bool
-    {
-        if (!in_array($command, ['Purchase', 'Extend'], true)) {
-            return false;
-        }
-        $message = strtolower($error->getMessage());
-
-        return str_contains($message, 'timeout') || str_contains($message, 'timed out');
-    }
-
     /**
-     * @param array<string, scalar|null> $params
-     */
-    private function notePaidTimeout(string $command, array $params): void
-    {
-        try {
-            $info = $this->_makeRequest('GetDomainInfo', [
-                'SLD' => (string) ($params['SLD'] ?? ''),
-                'TLD' => (string) ($params['TLD'] ?? ''),
-            ]);
-        } catch (\Throwable) {
-            $this->savePending($command, $params, '');
-            $this->getLog()->err('Enom ' . $command . ' timed out and GetDomainInfo failed');
-
-            return;
-        }
-        $orderId = $this->_firstKey($info, ['OrderID', 'orderid']);
-        $known = $orderId !== null && $orderId !== '' ? (string) $orderId : '';
-        $this->savePending($command, $params, $known);
-        if ($known !== '') {
-            $this->getLog()->err('Enom ' . $command . ' timed out; OrderID=' . $known);
-
-            return;
-        }
-        $this->getLog()->err('Enom ' . $command . ' timed out; GetDomainInfo returned no OrderID');
-    }
-
-    /**
-     * A timed-out Purchase or Extend is recorded before the error is thrown.
-     * The next attempt reads that marker and asks GetDomainInfo. It does not send the paid command again.
+     * A paid command counts as done only with Done=true, no unknown RRPCode, and proof of
+     * the order: RRPCode 200/1300 or a non-zero order id. TP_CreateOrder always needs the id.
      *
-     * @param array<string, scalar|null> $params
+     * @param array<string, mixed> $data
      */
-    private function resumePaid(string $command, array $params): bool
+    private function _assertPaidDone(array $data, string $command): void
     {
-        if ($this->findPending($command, $params) === null) {
-            return false;
+        if (!$this->_isTrue($data['Done'] ?? null)) {
+            throw new Registrar_Exception($command . ' was not completed');
         }
-        $info = $this->_makeRequest('GetDomainInfo', [
-            'SLD' => (string) ($params['SLD'] ?? ''),
-            'TLD' => (string) ($params['TLD'] ?? ''),
-        ]);
-        $orderId = $this->_firstKey($info, ['OrderID', 'orderid']);
-        if ($orderId !== null && $orderId !== '') {
-            $this->clearPending($command, $params);
+        $code = $this->_firstKey($data, ['RRPCode']);
+        if ($code !== null && !in_array(trim($code), self::WRITE_OK_CODES, true)) {
+            throw new Registrar_Exception($command . ' was refused');
+        }
+        $orderId = $command === 'TP_CreateOrder'
+            ? $this->_transferOrderId($data)
+            : (string) $this->_firstKey($data, ['OrderID', 'orderid']);
+        $hasOrder = preg_match('/^0*[1-9]\d*$/', trim($orderId)) === 1;
+        if ($command === 'TP_CreateOrder' ? !$hasOrder : ($code === null && !$hasOrder)) {
+            throw new Registrar_Exception($command . ' was not completed');
+        }
+        if ($code !== null && trim($code) === '1300') {
+            $this->_log('info', 'Enom ' . $command . ' queued RRPCode=1300 order=' . $orderId);
+        }
+    }
 
+    /**
+     * @see https://api.enom.com/docs/check
+     *
+     * @return array<string, mixed>
+     */
+    private function _check(Registrar_Domain $domain): array
+    {
+        return $this->_makeRequest('Check', [
+            'SLD' => $domain->getSld(),
+            'TLD' => ltrim((string) $domain->getTld(false), '.'),
+        ]);
+    }
+
+    /**
+     * Check version 1 returns IsPremiumName and IsEAP (indexed when several names are checked).
+     * Version 2 nests IsPremium under Domains > Domain. An EAP name carries an extra fee, so it
+     * is refused the same way.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function _isPremium(array $data): bool
+    {
+        foreach (['IsPremiumName', 'IsPremiumName1', 'IsPremium', 'IsPremium1', 'IsEAP', 'IsEAP1'] as $key) {
+            if ($this->_isTrue($this->_deepKey($data, [$key]))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Runs just before a paid command. A premium name, or a Check reply without a result code,
+     * stops the order before Purchase or TP_CreateOrder is sent.
+     */
+    private function _refusePremium(Registrar_Domain $domain, string $command): void
+    {
+        $data = $this->_check($domain);
+        $code = $this->_firstKey($data, ['RRPCode', 'RRPCode1']);
+        $available = $code !== null ? match (trim($code)) {
+            '210' => true,
+            '211' => false,
+            default => null,
+        } : $this->_checkFlag($data);
+        if ($available === null) {
+            $this->_log('err', 'Enom Check before ' . $command . ' for ' . $domain->getName() . ' had no known result code');
+
+            throw new Registrar_Exception('The premium status of this domain could not be confirmed. Please contact support.');
+        }
+        if ($this->_isPremium($data)) {
+            $this->_logPremium($domain, $data, $command);
+
+            throw $this->_premiumException();
+        }
+        if ($available !== ($command === 'Purchase')) {
+            $this->_log('warning', 'Enom Check before ' . $command . ' for ' . $domain->getName() . ' returned ' . ($code ?? 'Available'));
+
+            throw new Registrar_Exception(self::MSG_NOT_AVAILABLE, [':domain' => $this->_paidDomain($domain)]);
+        }
+    }
+
+    /**
+     * The Check Available flag as a strict boolean, or null when missing or unreadable.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function _checkFlag(array $data): ?bool
+    {
+        $flag = $this->_firstKey($data, ['Available', 'Available1']);
+
+        return $flag === null ? null : filter_var(trim($flag), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function _logPremium(Registrar_Domain $domain, array $data, string $command): void
+    {
+        $price = $this->_deepKey($data, ['PremiumPrice', 'ExpectedCustomerSuppliedPrice', 'Registration']);
+        $this->_log(
+            'warning',
+            'Enom premium name refused before ' . $command . ': ' . $domain->getName()
+            . ' price=' . ($price ?? 'unknown')
+        );
+    }
+
+    private function _premiumException(): Registrar_Exception
+    {
+        $url = (string) $this->config['premium_contact_url'];
+        if ($url === '') {
+            return new Registrar_Exception('Premium domain — price on request. Please contact us.', null, self::PREMIUM_ERROR_CODE);
+        }
+
+        return new Registrar_Exception('Premium domain — price on request. Contact us: :url', [':url' => $url], self::PREMIUM_ERROR_CODE);
+    }
+
+    private function _isTrue(mixed $value): bool
+    {
+        if ($value === true || $value === 1) {
             return true;
         }
-        throw new Registrar_Exception('Enom ' . $command . ' is still pending and was not submitted again');
+
+        return is_string($value) && filter_var(trim($value), FILTER_VALIDATE_BOOLEAN);
     }
 
     /**
+     * Reserve, send, and clear one paid command.
+     *
+     * The reservation is written under an exclusive lock, atomically, before the command is
+     * sent. Any read, parse or write failure stops the command. A reply that does not prove
+     * the order, and every transport error, keeps the record as "unknown". A record that is
+     * not cleared is never sent again: the next attempt reconciles it from Enom instead.
+     *
      * @param array<string, scalar|null> $params
+     * @param \Closure(): array<string, string> $preflight Read-only checks run before the reservation
+     *
+     * @return array<string, mixed> The Enom reply, or [] when an earlier order was reconciled
      */
-    private function savePending(string $command, array $params, string $orderId): void
+    private function _sendPaid(string $command, array $params, Registrar_Domain $domain, int $years, \Closure $preflight): array
     {
-        $rows = $this->readPending();
-        $rows[$this->pendingKey($command, $params)] = [
-            'domain' => strtolower((string) ($params['SLD'] ?? '')) . '.' . strtolower((string) ($params['TLD'] ?? '')),
+        $name = $this->_paidDomain($domain);
+        $find = fn (array $records): ?array => $this->_findRecord($records, $command, $name);
+
+        $found = $this->_updateRecords($command, static fn (array $records): array => [$records, $find($records)]);
+        if ($found !== null) {
+            return $this->_reconcile($command, $domain, $name, $years, $found[0], $found[1]);
+        }
+
+        $record = array_merge([
+            'version' => self::PAID_RECORD_VERSION,
             'operation' => $command,
-            'order_id' => $orderId,
-            'time' => gmdate('c'),
-        ];
-        $this->writePending($rows);
+            'domain' => $name,
+            'account' => $this->_accountHash(),
+            'mode' => $this->_isSandbox() ? 'test' : 'live',
+            'op_id' => bin2hex(random_bytes(16)),
+            'state' => 'reserved',
+            'reserved_at' => gmdate('c'),
+            'years' => max(0, $years),
+        ], $preflight());
+        $key = $this->_recordKey($command, $name);
+        $found = $this->_updateRecords($command, static function (array $records) use ($find, $key, $record): array {
+            $hit = $find($records);
+            if ($hit === null) {
+                $records[$key] = $record;
+            }
+
+            return [$records, $hit];
+        });
+        if ($found !== null) {
+            return $this->_reconcile($command, $domain, $name, $years, $found[0], $found[1]);
+        }
+        $this->_log('info', 'Enom ' . $command . ' reserved for ' . $name . ' op=' . $record['op_id']);
+
+        try {
+            $data = $this->_makeRequest($command, $params);
+            $this->lastFailure = 'reply';
+            $this->_assertPaidDone($data, $command);
+        } catch (\Throwable $e) {
+            if ($e instanceof Registrar_Exception && $this->lastFailure === 'api') {
+                $this->_releaseRecord($command, $key, $record['op_id'], 'Enom refused it');
+
+                throw $e;
+            }
+            $this->_markUnknown($command, $key, $record['op_id'], $e);
+
+            throw new Registrar_Exception(self::MSG_PAID_NOT_CONFIRMED, [':command' => $command, ':domain' => $name]);
+        }
+        $this->lastFailure = '';
+        $this->_releaseRecord($command, $key, $record['op_id'], 'confirmed');
+
+        return $data;
     }
 
     /**
-     * @param array<string, scalar|null> $params
-     * @return array<string, string>|null
+     * An existing record is never sent again. It is cleared only when Enom shows the order
+     * was carried out; otherwise it stays for manual reconciliation.
+     *
+     * @param array<string, mixed> $record
+     *
+     * @return array{}
      */
-    private function findPending(string $command, array $params): ?array
+    private function _reconcile(string $command, Registrar_Domain $domain, string $name, int $years, string $key, array $record): array
     {
-        $row = $this->readPending()[$this->pendingKey($command, $params)] ?? null;
+        $proof = 'no proof';
+        try {
+            $reserved = strtotime((string) ($record['reserved_at'] ?? $record['time'] ?? ''));
+            if ($reserved === false || $reserved > time() + 86400) {
+                $proof = 'no reservation time';
+            } elseif (time() - $reserved > self::PAID_RECORD_MAX_AGE) {
+                $proof = 'record older than 30 days';
+            } else {
+                $recordYears = (int) ($record['years'] ?? $years);
+                $proof = match ($command) {
+                    'Purchase' => $this->_registrationProof($domain, $reserved, $recordYears),
+                    'Extend' => $this->_renewalProof($domain, (string) ($record['expiry_before'] ?? ''), $recordYears),
+                    'TP_CreateOrder' => $this->_transferProof($domain, $reserved),
+                    default => 'unknown operation',
+                };
+            }
+        } catch (Registrar_Exception $e) {
+            $proof = 'lookup failed: ' . $e->getMessage();
+        }
 
-        return is_array($row) ? $row : null;
+        if ($proof !== '') {
+            $this->_log(
+                'err',
+                'Enom ' . $command . ' for ' . $name . ' needs manual reconciliation (' . $proof . '); op='
+                . (string) ($record['op_id'] ?? 'legacy') . ' state=' . (string) ($record['state'] ?? 'unknown')
+                . ' record=' . $key . ' file=' . $this->pendingPath()
+                . '. Check the domain in the Enom account, then remove the record before ordering again.'
+            );
+
+            throw new Registrar_Exception(self::MSG_PAID_PENDING, [':command' => $command, ':domain' => $name]);
+        }
+
+        $this->_releaseRecord($command, $key, isset($record['op_id']) ? (string) $record['op_id'] : null, 'reconciled from Enom');
+
+        return [];
     }
 
     /**
-     * @param array<string, scalar|null> $params
+     * Purchase proof: GetDomainInfo shows the name registered and paid in this account, with
+     * an expiry the ordered years after the reservation (two days either side for time zones).
      */
-    private function clearPending(string $command, array $params): void
+    private function _registrationProof(Registrar_Domain $domain, int $reserved, int $years): string
     {
-        $rows = $this->readPending();
-        unset($rows[$this->pendingKey($command, $params)]);
-        $this->writePending($rows);
+        $info = $this->_domainInfo($domain);
+        $owned = $this->_ownedHere($info);
+        if ($owned !== '') {
+            return $owned;
+        }
+        $expiry = $this->_enomDay((string) $this->_deepKey($info, ['expiration', 'Expiration']));
+        if ($expiry === null || $years < 1) {
+            return 'no expiry';
+        }
+        $expected = $this->_addYears(gmmktime(12, 0, 0, (int) gmdate('n', $reserved), (int) gmdate('j', $reserved), (int) gmdate('Y', $reserved)), $years);
+
+        return abs($expiry - $expected) <= 2 * 86400 ? '' : 'expiry ' . gmdate('Y-m-d', $expiry) . ' does not match ' . $years . ' years';
     }
 
     /**
-     * @param array<string, scalar|null> $params
+     * Extend proof: the expiry is at least the requested years after the expiry stored before the send.
      */
-    private function pendingKey(string $command, array $params): string
+    private function _renewalProof(Registrar_Domain $domain, string $before, int $years): string
     {
-        return strtolower($command) . ':' . strtolower((string) ($params['SLD'] ?? '')) . '.' . strtolower((string) ($params['TLD'] ?? ''));
+        $start = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $before, $m) === 1 ? gmmktime(12, 0, 0, (int) $m[2], (int) $m[3], (int) $m[1]) : false;
+        if ($start === false || $years < 1) {
+            return 'no expiry stored before the send';
+        }
+        $info = $this->_domainInfo($domain);
+        $owned = $this->_ownedHere($info);
+        if ($owned !== '') {
+            return $owned;
+        }
+        $expiry = $this->_enomDay((string) $this->_deepKey($info, ['expiration', 'Expiration']));
+        if ($expiry === null) {
+            return 'no expiry';
+        }
+
+        return $expiry >= $this->_addYears($start, $years) ? '' : 'expiry ' . gmdate('Y-m-d', $expiry) . ' is not ' . $years . ' years after ' . $before;
     }
 
     /**
-     * @return array<string, array<string, string>>
+     * TP_CreateOrder proof: TP_GetDetailsByDomain lists a non-zero order dated on or after the
+     * reservation (one day earlier allowed for Pacific time) with an open or completed status.
+     *
+     * @see https://api.enom.com/docs/tp_getdetailsbydomain
      */
-    private function readPending(): array
+    private function _transferProof(Registrar_Domain $domain, int $reserved): string
+    {
+        $data = $this->_makeRequest('TP_GetDetailsByDomain', [
+            'SLD' => $domain->getSld(),
+            'TLD' => ltrim((string) $domain->getTld(false), '.'),
+        ]);
+        if (!$this->_isTrue($data['Done'] ?? null)) {
+            return 'transfer status not done';
+        }
+        $lower = [];
+        foreach ($data as $k => $v) {
+            if (is_string($k) && is_string($v)) {
+                $lower[strtolower($k)] = trim($v);
+            }
+        }
+        $earliest = gmmktime(12, 0, 0, (int) gmdate('n', $reserved), (int) gmdate('j', $reserved), (int) gmdate('Y', $reserved)) - 86400;
+        for ($i = 1; isset($lower['orderid' . $i]) && $i <= 500; ++$i) {
+            $date = $this->_enomDay($lower['orderdate' . $i] ?? '');
+            if (preg_match('/^0*[1-9]\d*$/', $lower['orderid' . $i]) === 1
+                && in_array($lower['statusid' . $i] ?? '', self::TRANSFER_OPEN_STATUSES, true)
+                && $date !== null && $date >= $earliest) {
+                return '';
+            }
+        }
+
+        return 'no open transfer order since the reservation';
+    }
+
+    /**
+     * Expiry before Extend, as Y-m-d. Without it the renewal cannot be reconciled, so it is not sent.
+     */
+    private function _expiryBeforeRenewal(Registrar_Domain $domain): string
+    {
+        $name = $this->_paidDomain($domain);
+        try {
+            $expiry = $this->_enomDay((string) $this->_deepKey($this->_domainInfo($domain), ['expiration', 'Expiration']));
+        } catch (Registrar_Exception $e) {
+            $this->_log('err', 'Enom GetDomainInfo before Extend failed for ' . $name . ': ' . $e->getMessage());
+            $expiry = null;
+        }
+        if ($expiry === null) {
+            throw new Registrar_Exception(self::MSG_RENEW_NO_EXPIRY, [':domain' => $name]);
+        }
+
+        return gmdate('Y-m-d', $expiry);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function _domainInfo(Registrar_Domain $domain): array
+    {
+        return $this->_makeRequest('GetDomainInfo', [
+            'SLD' => $domain->getSld(),
+            'TLD' => ltrim((string) $domain->getTld(false), '.'),
+            'responsetype' => 'xml',
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $info
+     *
+     * @return string '' when the name is registered, paid, and belongs to this login
+     */
+    private function _ownedHere(array $info): string
+    {
+        $status = $this->_deepKey($info, ['registrationstatus', 'RegistrationStatus']);
+        if ($status === null || strcasecmp(trim($status), 'Registered') !== 0) {
+            return 'not registered';
+        }
+        $owner = $this->_deepKey($info, ['belongs-to', 'Belongs-To']);
+        if ($owner === null || strcasecmp(trim($owner), (string) $this->config['uid']) !== 0) {
+            return 'not in this account';
+        }
+        $paid = $this->_deepKey($info, ['purchase-status', 'Purchase-Status']);
+        if ($paid !== null && strcasecmp(trim($paid), 'Paid') !== 0) {
+            return 'not paid';
+        }
+
+        return '';
+    }
+
+    /**
+     * A strict Enom m/d/Y date as noon UTC of that calendar day.
+     */
+    private function _enomDay(string $value): ?int
+    {
+        if (preg_match('/^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s|$)/', $value, $m) !== 1 || !checkdate((int) $m[1], (int) $m[2], (int) $m[3])) {
+            return null;
+        }
+
+        return gmmktime(12, 0, 0, (int) $m[1], (int) $m[2], (int) $m[3]);
+    }
+
+    /**
+     * The same calendar day N years later. 29 February becomes 28 February.
+     */
+    private function _addYears(int $day, int $years): int
+    {
+        $y = (int) gmdate('Y', $day) + $years;
+        $m = (int) gmdate('n', $day);
+        $d = min((int) gmdate('j', $day), (int) gmdate('t', gmmktime(12, 0, 0, $m, 1, $y)));
+
+        return gmmktime(12, 0, 0, $m, $d, $y);
+    }
+
+    private function _paidDomain(Registrar_Domain $domain): string
+    {
+        return strtolower(trim((string) $domain->getSld())) . '.' . strtolower(ltrim(trim((string) $domain->getTld(false)), '.'));
+    }
+
+    private function _accountHash(): string
+    {
+        return hash('sha256', 'enom-account|' . strtolower((string) $this->config['uid']));
+    }
+
+    /**
+     * The key binds the record to the Enom login, live or test mode, the command and the domain.
+     */
+    private function _recordKey(string $command, string $name): string
+    {
+        return hash('sha256', $this->_accountHash() . '|' . ($this->_isSandbox() ? 'test' : 'live') . '|' . strtolower($command) . '|' . $name);
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $records
+     *
+     * @return array{0: string, 1: array<string, mixed>}|null
+     */
+    private function _findRecord(array $records, string $command, string $name): ?array
+    {
+        $key = $this->_recordKey($command, $name);
+        if (isset($records[$key])) {
+            return [$key, $records[$key]];
+        }
+        // An older unreleased row has no account or mode, so it blocks every account until reconciled.
+        $legacy = strtolower($command) . ':' . $name;
+        if (isset($records[$legacy])) {
+            return [$legacy, $records[$legacy]];
+        }
+
+        return null;
+    }
+
+    private function _markUnknown(string $command, string $key, string $opId, \Throwable $error): void
+    {
+        $this->_log('err', 'Enom ' . $command . ' outcome unknown, record kept: op=' . $opId . ' record=' . $key . ' file=' . $this->pendingPath() . ' (' . $error->getMessage() . ')');
+        try {
+            $this->_updateRecords($command, static function (array $records) use ($key, $opId): array {
+                if (($records[$key]['op_id'] ?? null) === $opId) {
+                    $records[$key]['state'] = 'unknown';
+                    $records[$key]['unknown_at'] = gmdate('c');
+                }
+
+                return [$records, null];
+            });
+        } catch (Registrar_Exception) {
+            $this->_log('err', 'Enom ' . $command . ' record could not be marked unknown; it stays reserved: op=' . $opId);
+        }
+    }
+
+    private function _releaseRecord(string $command, string $key, ?string $opId, string $why): void
+    {
+        try {
+            $this->_updateRecords($command, static function (array $records) use ($key, $opId): array {
+                if (isset($records[$key]) && ($opId === null || ($records[$key]['op_id'] ?? null) === $opId)) {
+                    unset($records[$key]);
+                }
+
+                return [$records, null];
+            });
+            $this->_log('info', 'Enom ' . $command . ' record cleared (' . $why . '): ' . $key);
+        } catch (Registrar_Exception) {
+            $this->_log('err', 'Enom ' . $command . ' record could not be cleared (' . $why . '); it blocks the next order for this domain until removed: ' . $key . ' file=' . $this->pendingPath());
+        }
+    }
+
+    /**
+     * Read, change and write the record file under an exclusive lock. The new file is
+     * written beside the old one and renamed over it, so a crash leaves the old or the new
+     * file, never a partial one. Every failure throws, and the caller sends nothing.
+     *
+     * @template T
+     *
+     * @param \Closure(array<string, array<string, mixed>>): array{0: array<string, array<string, mixed>>, 1: T} $change
+     *
+     * @return T
+     */
+    private function _updateRecords(string $command, \Closure $change): mixed
     {
         $path = $this->pendingPath();
-        if (!is_file($path)) {
-            return [];
-        }
-        $decoded = json_decode((string) file_get_contents($path), true);
+        $fail = function (string $why) use ($command, $path): Registrar_Exception {
+            $this->_log('err', 'Enom paid-order record ' . $why . ': ' . $path);
 
-        return is_array($decoded) ? $decoded : [];
+            return new Registrar_Exception(self::MSG_PAID_RECORD_FAILED, [':command' => $command]);
+        };
+
+        $lock = @fopen($path . '.lock', 'c');
+        if ($lock === false) {
+            throw $fail('lock could not be opened');
+        }
+        try {
+            $deadline = microtime(true) + max(0.0, $this->pendingLockSeconds);
+            while (!flock($lock, LOCK_EX | LOCK_NB)) {
+                if (microtime(true) >= $deadline) {
+                    throw $fail('is locked by another order');
+                }
+                usleep(50000);
+            }
+
+            $records = $this->_readRecords($path, $fail);
+            [$next, $result] = $change($records);
+            if ($next !== $records) {
+                $json = json_encode(['version' => self::PAID_RECORD_VERSION, 'records' => (object) $next], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+                $tmp = $path . '.tmp';
+                if (!is_string($json) || @file_put_contents($tmp, $json) !== strlen($json)) {
+                    if (is_file($tmp)) {
+                        @unlink($tmp);
+                    }
+                    throw $fail('could not be written');
+                }
+                if (!@rename($tmp, $path)) {
+                    @unlink($tmp);
+                    throw $fail('could not be replaced');
+                }
+            }
+
+            return $result;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     /**
-     * @param array<string, array<string, string>> $rows
+     * @param \Closure(string): Registrar_Exception $fail
+     *
+     * @return array<string, array<string, mixed>>
      */
-    private function writePending(array $rows): void
+    private function _readRecords(string $path, \Closure $fail): array
     {
-        file_put_contents($this->pendingPath(), json_encode($rows, JSON_THROW_ON_ERROR));
+        clearstatcache(true, $path);
+        if (!file_exists($path)) {
+            return [];
+        }
+        $raw = is_file($path) ? @file_get_contents($path) : false;
+        if (!is_string($raw)) {
+            throw $fail('could not be read');
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw $fail('is not valid JSON');
+        }
+        if (array_key_exists('version', $decoded)) {
+            $records = $decoded['records'] ?? null;
+            if ($decoded['version'] !== self::PAID_RECORD_VERSION || !is_array($records)) {
+                throw $fail('has an unknown layout');
+            }
+        } else {
+            // The unreleased build before this one wrote {"purchase:sld.tld": {...}} after a timeout. Such rows are kept as unknown.
+            $records = [];
+            foreach ($decoded as $key => $row) {
+                if (!is_string($key) || preg_match('/^(?:purchase|extend):[^:]+$/', $key) !== 1 || !is_array($row)) {
+                    throw $fail('has an unknown layout');
+                }
+                $records[$key] = $row + ['state' => 'unknown', 'legacy' => true];
+            }
+        }
+        foreach ($records as $key => $row) {
+            if (!is_string($key) || !is_array($row)) {
+                throw $fail('has an unknown layout');
+            }
+        }
+
+        return $records;
     }
 
     private function pendingPath(): string
@@ -982,7 +1639,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $state = trim((string) $c->getState());
         if ($state === '') {
             $state = $city;
-            $this->getLog()->info('Enom registrant StateProvince was derived from the client city');
+            $this->_log('info', 'Enom registrant StateProvince was derived from the client city');
         }
         $country = strtoupper($this->_requiredRegistrant('Country', $c->getCountry()));
         $postal = trim((string) $c->getZip());
@@ -1307,6 +1964,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     private function _firstKey(array $data, array $keys): ?string
     {
         foreach ($keys as $k) {
+            if (isset($data[$k]) && is_bool($data[$k])) {
+                return $data[$k] ? 'true' : 'false';
+            }
             if (isset($data[$k]) && (is_string($data[$k]) || is_numeric($data[$k]))) {
                 return (string) $data[$k];
             }

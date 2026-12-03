@@ -1,0 +1,43 @@
+;URL Interface
+;Machine is SJL0VWRESELL_T
+;Encoding Type is utf-8
+tld1: com
+tldid1: 0
+registerprice1: 12.00
+resellerpricereg1: 8.95
+registerenabled1: true
+renewprice1: 18.00
+resellerpricerenew1: 8.95
+renewenabled1: true
+transferprice1: 22.00
+resellerpricetran1: 8.95
+transferenabled1: true
+IDNCategory1:
+tld2: net
+tldid2: 1
+registerprice2: 50.00
+resellerpricereg2: 9.00
+registerenabled2: true
+renewprice2: 10.21
+resellerpricerenew2: 9.00
+renewenabled2: true
+transferprice2: 10.21
+resellerpricetran2: 9.00
+transferenabled2: true
+IDNCategory2:
+Command: PE_GETRETAILPRICING
+APIType: API.NET
+Language: eng
+ErrCount: 0
+ResponseCount: 0
+MinPeriod: 1
+MaxPeriod: 10
+Server: sjl0vwresell_t
+Site: eNom
+IsLockable:
+IsRealTimeTLD:
+TimeDifference: +0.00
+ExecTime: 1.703
+Done: true
+TrackingKey: 00000000-0000-0000-0000-000000000000
+RequestDateTime: 2/4/2015 4:37:42 PM

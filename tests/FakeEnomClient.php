@@ -114,7 +114,11 @@ final class FakeEnomClient implements HttpClientInterface
 
     public int $status = 200;
 
-    /** @param list<string> $bodies */
+    /**
+     * A Closure body runs while the request is in flight. It returns the body or throws.
+     *
+     * @param list<string|Closure(array<string, mixed>): string> $bodies
+     */
     public function __construct(private array $bodies)
     {
     }
@@ -128,6 +132,9 @@ final class FakeEnomClient implements HttpClientInterface
     {
         $this->calls[] = [$method, $url, $options];
         $body = array_shift($this->bodies);
+        if ($body instanceof Closure) {
+            $body = $body($options);
+        }
         if (!is_string($body)) {
             throw new RuntimeException('no fake Enom body left');
         }
@@ -141,5 +148,40 @@ final class FakeEnomClient implements HttpClientInterface
     public function stream(ResponseInterface|iterable $responses, ?float $timeout = null): ResponseStreamInterface
     {
         return new FakeEnomStream();
+    }
+}
+
+final class CapturingBoxLog extends Box_Log
+{
+    /** @var list<string> */
+    public array $errors = [];
+
+    /** @var list<string> */
+    public array $warnings = [];
+
+    /** @var list<string> */
+    public array $infos = [];
+
+    /** @var list<string> */
+    public array $debugs = [];
+
+    public function err(string $message): void
+    {
+        $this->errors[] = $message;
+    }
+
+    public function warning(string $message): void
+    {
+        $this->warnings[] = $message;
+    }
+
+    public function info(string $message): void
+    {
+        $this->infos[] = $message;
+    }
+
+    public function debug(string $message): void
+    {
+        $this->debugs[] = $message;
     }
 }

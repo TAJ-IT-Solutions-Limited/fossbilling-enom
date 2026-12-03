@@ -10,6 +10,16 @@ require __DIR__ . '/fossbilling-0.8.9/Domain.php';
 require __DIR__ . '/fossbilling-0.8.9/AdapterAbstract.php';
 require dirname(__DIR__) . '/src/library/Registrar/Adapter/Enom.php';
 
+function enom_fixture(string $name): string
+{
+    $body = file_get_contents(__DIR__ . '/fixtures/enom-docs/' . $name);
+    if (!is_string($body)) {
+        throw new RuntimeException('missing fixture ' . $name);
+    }
+
+    return $body;
+}
+
 function enom_test_contact(array $fields = []): Registrar_Domain_Contact
 {
     $fields = array_merge([
