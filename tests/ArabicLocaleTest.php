@@ -54,6 +54,34 @@ final class ArabicLocaleTest extends TestCase
         }
     }
 
+    public function testEveryEntryKeepsItsPlaceholdersAndIsArabic(): void
+    {
+        $entries = self::entries();
+        self::assertNotSame([], $entries);
+        foreach ($entries as $msgid => $msgstr) {
+            preg_match_all('/:[a-z_]+\b/', $msgid, $ids);
+            preg_match_all('/:[a-z_]+\b/', $msgstr, $strs);
+            $want = $ids[0];
+            $got = $strs[0];
+            sort($want);
+            sort($got);
+            self::assertSame($want, $got, $msgid);
+            self::assertMatchesRegularExpression('/\p{Arabic}/u', $msgstr, $msgid);
+        }
+    }
+
+    public function testThePackageShipsThePoFile(): void
+    {
+        $out = [];
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/package.php') . ' 2>&1', $out, $exit);
+        self::assertSame(0, $exit, implode("\n", $out));
+        self::assertContains('docs/locale/ar_SA.po', $out);
+        $zip = (string) file_get_contents(trim($out[0]));
+        $po = str_replace("\r\n", "\n", (string) file_get_contents(dirname(__DIR__) . '/docs/locale/ar_SA.po'));
+        self::assertStringContainsString('docs/locale/ar_SA.po', $zip);
+        self::assertStringContainsString($po, $zip, 'the packaged PO is the repository file, stored as is');
+    }
+
     public function testThePoFileIsUtf8WithoutDuplicates(): void
     {
         $po = (string) file_get_contents(dirname(__DIR__) . '/docs/locale/ar_SA.po');

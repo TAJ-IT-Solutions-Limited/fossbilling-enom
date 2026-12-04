@@ -29,9 +29,56 @@ function enom_live_define_constants(?string $fossPath = null): void
         define('PATH_ROOT', $fossPath);
     }
     if (!defined('PATH_CONFIG')) {
-        $empty = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'enom-live-empty-config.php';
-        file_put_contents($empty, "<?php\nreturn [];\n");
-        define('PATH_CONFIG', $empty);
+        define('PATH_CONFIG', enom_live_private_config(sys_get_temp_dir()));
+    }
+}
+
+/**
+ * The empty config in a new folder only this user can open: the folder is created 0700 under
+ * a random name, and the file is created 0600 and never opened if it exists. Both are removed
+ * when the process ends. Any failure throws before PATH_CONFIG is set.
+ */
+function enom_live_private_config(string $base): string
+{
+    $base = rtrim($base, '/\\');
+    $dir = null;
+    for ($try = 0; $try < 5 && $dir === null; ++$try) {
+        $candidate = $base . DIRECTORY_SEPARATOR . 'enom-live-' . bin2hex(random_bytes(12));
+        if (@mkdir($candidate, 0700)) {
+            $dir = $candidate;
+        }
+    }
+    if ($dir === null || is_link($dir) || !is_dir($dir) || !@chmod($dir, 0700)) {
+        throw new RuntimeException('the private config folder could not be created in ' . $base);
+    }
+    $file = $dir . DIRECTORY_SEPARATOR . 'config.php';
+    register_shutdown_function(static function () use ($dir, $file): void {
+        if (is_file($file) && !is_link($file)) {
+            @unlink($file);
+        }
+        @rmdir($dir);
+    });
+    enom_live_write_new_file($file, "<?php\nreturn [];\n");
+
+    return $file;
+}
+
+function enom_live_write_new_file(string $file, string $contents): void
+{
+    $handle = @fopen($file, 'x');
+    if ($handle === false) {
+        throw new RuntimeException('the private config file could not be created: ' . $file);
+    }
+    try {
+        if (!@chmod($file, 0600) || @fwrite($handle, $contents) !== strlen($contents) || !@fflush($handle)) {
+            throw new RuntimeException('the private config file could not be written: ' . $file);
+        }
+    } finally {
+        fclose($handle);
+    }
+    clearstatcache(true, $file);
+    if (is_link($file) || !is_file($file) || @file_get_contents($file) !== $contents) {
+        throw new RuntimeException('the private config file could not be verified: ' . $file);
     }
 }
 
