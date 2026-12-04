@@ -23,6 +23,14 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
 
+    /**
+     * Read-only commands whose replies hold no secret. Only these log a body snippet when the
+     * reply is unexpected; every other command logs its status, size and the reason.
+     *
+     * @var list<string>
+     */
+    private const SNIPPET_COMMANDS = ['GetBalance', 'Check', 'PE_GetRetailPricing', 'PE_GetProductPrice'];
+
     /** RRPCode values that mean a write was accepted: 200 done, 1300 queued. */
     private const WRITE_OK_CODES = ['200', '1300'];
 
@@ -612,6 +620,10 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
         $auth = $this->_firstKey($data, ['AuthCode', 'AuthInfo', 'authinfo', 'GetAuthCode']);
         if (is_string($auth) && trim($auth) !== '') {
+            if (strlen(trim($auth)) >= 4) {
+                $this->sentSecrets[] = trim($auth);
+            }
+
             return trim($auth);
         }
 
@@ -771,9 +783,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         }
 
         $this->lastFailure = 'reply';
-        $flat = $this->_parseEnomBody($body);
-        $unexpected = function (string $why) use ($body): Registrar_Exception {
-            $this->_log('err', 'Enom unexpected response (' . $why . '): ' . ($this->lastHttpMeta['body_snippet'] ?? $this->_bodySnippet($body)));
+        $flat = $this->_parseEnomBody($body, $command);
+        $unexpected = function (string $why) use ($body, $command): Registrar_Exception {
+            $this->_log('err', 'Enom unexpected response to ' . $command . ' (' . $why . '): ' . ($this->lastHttpMeta['body_snippet'] ?? $this->_diagnosticBody($body, $command)));
 
             return new Registrar_Exception('unexpected response: check credentials / IP allow-list / WAF');
         };
@@ -824,9 +836,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      *
      * @return array<string, mixed>
      */
-    private function _parseEnomBody(string $body): array
+    private function _parseEnomBody(string $body, string $command = ''): array
     {
-        $snippet = $this->_bodySnippet($body);
+        $snippet = $this->_diagnosticBody($body, $command);
         $this->lastHttpMeta['body_snippet'] = $snippet;
 
         $normalized = $this->_normalizeEnomBody($body);
@@ -1031,6 +1043,16 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         return $msg === '' ? $default : $msg;
     }
 
+    private function _diagnosticBody(string $body, string $command): string
+    {
+        if (in_array($command, self::SNIPPET_COMMANDS, true)) {
+            return $this->_bodySnippet($body);
+        }
+        $this->lastHttpMeta['body_bytes'] = strlen($body);
+
+        return 'bytes=' . strlen($body) . ' (body not logged for ' . $command . ')';
+    }
+
     private function _bodySnippet(string $body): string
     {
         $len = strlen($body);
@@ -1050,6 +1072,12 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      */
     private function _redactSecrets(string $s): string
     {
+        // XML elements named like a secret, with or without a namespace prefix or CDATA.
+        $s = preg_replace(
+            '/<((?:[\w.-]+:)?(?:pw|password|auth_?code|epp_?code|auth_?info\d*))(\s[^>]*)?>.*?<\/\1\s*>/is',
+            '<$1$2>***</$1>',
+            $s
+        ) ?? $s;
         $s = preg_replace(
             '/\b(pw|password|auth_?code|epp_?code|auth_?info\d*)("?\s*(?:=|:|%3D)\s*"?)[^&\s"\'<>|;,]+/i',
             '$1$2***',
@@ -1955,14 +1983,15 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                 }
             }
         }
-        foreach ($hosts as $index => $host) {
-            $slot = $index + 1;
-            if ($slot > 4) {
-                break;
-            }
+        // Fewer than two is not a usable delegation: the reply is missing or incomplete, so the
+        // set already on the domain stays. Otherwise Enom's set replaces it, and unused slots are cleared.
+        if (count($hosts) < 2) {
+            return;
+        }
+        for ($slot = 1; $slot <= 4; ++$slot) {
             $setter = 'setNs' . $slot;
             if (method_exists($domain, $setter)) {
-                $domain->{$setter}($host);
+                $domain->{$setter}($hosts[$slot - 1] ?? null);
             }
         }
     }

@@ -19,6 +19,7 @@ $entries = [
     'docs/CHANGELOG.md' => $root . '/CHANGELOG.md',
     'docs/LICENSE' => $root . '/LICENSE',
     'docs/ote-checklist.md' => $root . '/docs/ote-checklist.md',
+    'docs/locale/ar_SA.po' => $root . '/docs/locale/ar_SA.po',
     'docs/fossbilling-core-registered-at.patch' => $root . '/docs/fossbilling-core-registered-at.patch',
 ];
 

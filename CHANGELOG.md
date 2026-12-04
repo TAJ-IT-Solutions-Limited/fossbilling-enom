@@ -12,6 +12,17 @@
   - An `Extend` that Enom refused is still cleared, so it can be paid again.
 - New public method `confirmRenewalRecorded(Registrar_Domain $domain)`, the host contract for the step after the invoice item is executed. The README describes the integration and what happens without it.
 - New Arabic entry in `docs/locale/ar_SA.po` for the new message.
+- Diagnostics (`fossbilling-enom-02`).
+  - An unexpected reply logs a body snippet only for `GetBalance`, `Check`, `PE_GetRetailPricing` and `PE_GetProductPrice`, which return no secrets. Every other command, including `GetAuthCode` and `GetDomainInfo`, logs its size and the reason only.
+  - Redaction now also masks XML elements named like a secret (`AuthCode`, `EPPCode`, `AuthInfo`, `PW`, with or without a namespace, including CDATA).
+  - An auth code that Enom returns is masked in every later log line of the session.
+- `tools/live_readonly_check.php` (`fossbilling-enom-03`):
+  - The empty config goes in a new randomly named 0700 folder, as a 0600 file that is created exclusively. Neither is reused if it already exists, and the write is checked.
+  - Both are removed when the process ends.
+  - Any failure stops the tool before `PATH_CONFIG` is set.
+  - The old fixed path `enom-live-empty-config.php` in the shared temp folder is no longer used.
+- Nameservers (`fossbilling-enom-04`). `getDomainDetails` replaces all four slots with Enom's set and clears the unused ones. A reply with fewer than two nameservers, or none, leaves the existing set.
+- The package now includes `docs/locale/ar_SA.po` (`fossbilling-enom-05`). A test checks that it is in the package and that every entry keeps its placeholders.
 
 ## 1.0.5
 

@@ -9,6 +9,9 @@
       <file>tests/ReplyGuardTest.php</file>
       <file>tests/CoreSecretFieldsTest.php</file>
       <file>tests/RenewalLifecycleTest.php</file>
+      <file>tests/SecretDiagnosticsTest.php</file>
+      <file>tests/LiveConfigFileTest.php</file>
+      <file>tests/NameserverSyncTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>
