@@ -8,6 +8,7 @@
       <file>tests/PaidLedgerTest.php</file>
       <file>tests/ReplyGuardTest.php</file>
       <file>tests/CoreSecretFieldsTest.php</file>
+      <file>tests/RenewalLifecycleTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>

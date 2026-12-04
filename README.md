@@ -119,7 +119,47 @@ The next attempt for the same domain does not send the command. It checks Enom i
 
 To reconcile by hand: look the domain up in the Enom account. If the order went through, finish the FOSSBilling order manually. If it did not, place it again only after you remove that record from the file (keep the rest of the file, and keep it valid JSON). A record older than 30 days is never reconciled automatically. If the file cannot be read or written, no paid command is sent until it is fixed.
 
+### Renewals Enom carried out but FOSSBilling did not record
+
+FOSSBilling 0.8.9 renews in steps:
+
+1. `renewDomain`, which sends `Extend`.
+2. `syncWhois`, which reads `GetDomainInfo` and stores the service.
+3. The order's new expiry is saved.
+4. The invoice item is marked executed.
+
+A failure in steps 2 to 4 makes FOSSBilling run the whole task again: by cron up to 3 times, then again when an admin requeues the item. Before 1.0.6 the record was removed once Enom confirmed `Extend`, so that retry sent a second paid `Extend`. Enom's 24-hour renewal limit only shortens that window.
+
+From 1.0.6 a confirmed renewal is kept as `remote_confirmed`, with:
+
+- the Enom `OrderID`;
+- the expiry before the renewal;
+- the target expiry;
+- when Enom confirmed it;
+- which renewal it was: the domain, the expiry FOSSBilling held before the renewal (`expires_at`), and the years.
+
+The next `renewDomain` for that domain then does one of three things:
+
+- **The same renewal again.** FOSSBilling still holds the old expiry, because step 2 failed. `Extend` is not sent. The adapter checks with `GetDomainInfo` that Enom shows the renewed expiry, and reports success, so FOSSBilling can finish its steps. If Enom does not show it, the admin sees "An earlier Extend … is not confirmed".
+- **The earlier renewal is recorded.** FOSSBilling holds the target expiry or later, and either the host has called `confirmRenewalRecorded()` or 30 days have passed since Enom confirmed. The record is removed and the new renewal is sent.
+- **Anything else.** For example, FOSSBilling holds the new expiry but has not confirmed: step 3 or 4 failed, or a second payment arrived within 30 days. `Extend` is not sent, and the admin sees:
+
+  > Enom already renewed example.com for an earlier payment, and FOSSBilling has not recorded that renewal as complete. Extend was not sent again and needs manual reconciliation of the invoice and the order.
+
+  The registrar log has the Enom order, the target expiry, the expiry FOSSBilling holds, and the record. Check the invoice item and the order. If the renewal is complete in FOSSBilling, call `confirmRenewalRecorded()` or remove the record, then renew again.
+
+**Host contract.** From the adapter, a retry of step 3 or 4 looks the same as next year's renewal, because FOSSBilling passes no invoice item id. So the adapter cannot tell them apart. The full fix needs FOSSBilling, or a module on the install, to call `Registrar_Adapter_Enom::confirmRenewalRecorded($domain)` after the renewal invoice item is marked executed. `$domain` is the `Registrar_Domain` from `Servicedomain::_getD()`, with the stored `expires_at`.
+
+Without that call the adapter falls back to the 30-day rule. Two consequences:
+
+- A second paid renewal of the same domain within 30 days stops for manual reconciliation.
+- If an admin requeues a renewal item that failed at step 3 or 4 more than 30 days later, that renewal is sent again.
+
 ## Changelog
+
+### 1.0.6
+
+- A renewal Enom confirmed is kept until FOSSBilling records it, so a failure after `Extend` and the retry that follows never send a second paid `Extend`. New host method `confirmRenewalRecorded()`. See [Renewals Enom carried out but FOSSBilling did not record](#renewals-enom-carried-out-but-fossbilling-did-not-record).
 
 ### 1.0.5
 

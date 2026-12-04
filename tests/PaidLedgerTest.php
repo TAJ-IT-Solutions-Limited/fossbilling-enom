@@ -390,7 +390,9 @@ final class PaidLedgerTest extends TestCase
 
         $done = new FakeEnomClient([$this->domainInfo('11/6/2028 7:34:00 PM')]);
         $this->assertTrue($this->adapter($done)->renewDomain($this->domain('example', 2)));
-        $this->assertSame([], $this->records());
+        $record = array_values($this->records())[0];
+        $this->assertSame('remote_confirmed', $record['state'], 'the renewal is kept until FOSSBilling records it');
+        $this->assertSame('2028-11-06', $record['target']);
         $this->assertSame(1, $this->sends('Extend', $first, $done));
     }
 
