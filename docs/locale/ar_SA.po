@@ -31,10 +31,6 @@ msgstr "لم يتأكّد تنفيذ :command سابق للنطاق :domain. ل�
 
 msgid "Enom already renewed :domain for an earlier payment, and FOSSBilling has not recorded that renewal as complete. Extend was not sent again and needs manual reconciliation of the invoice and the order."
 msgstr "جدّدت Enom النطاق :domain لدفعة سابقة، ولم يسجّل FOSSBilling ذلك التجديد كمكتمل. لم يُرسَل Extend مرة أخرى، ويحتاج إلى مطابقة يدوية للفاتورة والطلب."
-
-msgid "Enom already renewed :domain for an earlier payment, and FOSSBilling has not recorded that renewal as complete. Extend was not sent again and needs manual reconciliation of the invoice and the order."
-msgstr "جدّدت Enom النطاق :domain مقابل دفعة سابقة، ولم يسجّل FOSSBilling اكتمال ذلك التجديد. لم يُرسَل Extend مرة أخرى، ويحتاج إلى مطابقة يدوية للفاتورة والطلب."
-
 msgid "The current expiry date of :domain could not be read from Enom, so the renewal was not sent."
 msgstr "تعذّرت قراءة تاريخ انتهاء :domain الحالي من Enom، لذلك لم يُرسَل طلب التجديد."
 

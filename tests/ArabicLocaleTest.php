@@ -59,7 +59,7 @@ final class ArabicLocaleTest extends TestCase
         $po = (string) file_get_contents(dirname(__DIR__) . '/docs/locale/ar_SA.po');
         self::assertTrue(mb_check_encoding($po, 'UTF-8'));
         self::assertStringContainsString('charset=UTF-8', $po);
-        preg_match_all('/^msgid "(.+)"$/m', $po, $ids);
+        preg_match_all('/^msgid "(.+)"$/m', str_replace("\r\n", "\n", $po), $ids);
         self::assertSame(count($ids[1]), count(array_unique($ids[1])));
     }
 }
