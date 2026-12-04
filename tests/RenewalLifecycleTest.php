@@ -262,6 +262,9 @@ namespace {
 
         protected function tearDown(): void
         {
+            if ($this->dir === '') {
+                return;
+            }
             foreach (glob($this->dir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
                 unlink($file);
             }
