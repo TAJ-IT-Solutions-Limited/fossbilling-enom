@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.6
+
+- Renewal lifecycle (review finding `fossbilling-enom-01`). Before, the paid-order record was removed as soon as Enom confirmed `Extend`. If `syncWhois`, storing the service, saving the order, or marking the invoice item executed then failed, FOSSBilling's retry sent a second paid `Extend`, including a retry by an admin requeue days later. Now:
+  - A confirmed `Extend` stays in `enom-paid-pending.json` as `remote_confirmed`, with the Enom `OrderID`, the expiry before, the target expiry and the confirmation time.
+  - The record names the renewal: the account, the mode, the domain, the expiry FOSSBilling held before it, and the years.
+  - The same renewal again sends nothing, checks Enom, and reports success.
+  - A renewal from the target expiry or later is sent only after `confirmRenewalRecorded()` or 30 days.
+  - Anything else stops with "Enom already renewed … for an earlier payment" for manual reconciliation.
+  - A transport error that Enom later proves done also becomes `remote_confirmed`.
+  - An `Extend` that Enom refused is still cleared, so it can be paid again.
+- New public method `confirmRenewalRecorded(Registrar_Domain $domain)`, the host contract for the step after the invoice item is executed. The README describes the integration and what happens without it.
+- New Arabic entry in `docs/locale/ar_SA.po` for the new message.
+
 ## 1.0.5
 
 - Premium names are never sold automatically. `Check` reads `IsPremiumName` and `IsEAP` (and `IsPremium` in a version 2 reply). An available premium or EAP name is not reported as available: the client sees "Premium domain — price on request. Contact us: <link>" with error code `3005`. Staff see the name and Enom's premium price in the log.

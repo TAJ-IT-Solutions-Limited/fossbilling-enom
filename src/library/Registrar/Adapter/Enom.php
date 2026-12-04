@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-03-enom-1.0.5';
+    public const ADAPTER_BUILD = '2026-12-04-enom-1.0.6';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -39,11 +39,20 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /** A record older than this is never reconciled automatically. */
     private const PAID_RECORD_MAX_AGE = 30 * 86400;
 
+    /**
+     * A renewal Enom confirmed is kept until FOSSBilling has recorded it. Without
+     * confirmRenewalRecorded(), it counts as recorded once the host shows the new expiry
+     * and this much time has passed since Enom confirmed it.
+     */
+    private const RENEWAL_RECORDED_AFTER = 30 * 86400;
+
     public const MSG_PAID_RECORD_FAILED = 'The paid-order record could not be read or saved, so :command was not sent. Check that the FOSSBilling data folder is writable.';
 
     public const MSG_PAID_NOT_CONFIRMED = 'Enom did not confirm :command for :domain. It was not sent again and needs manual reconciliation in the Enom account.';
 
     public const MSG_PAID_PENDING = 'An earlier :command for :domain is not confirmed. It was not sent again and needs manual reconciliation in the Enom account.';
+
+    public const MSG_RENEW_NOT_RECORDED = 'Enom already renewed :domain for an earlier payment, and FOSSBilling has not recorded that renewal as complete. Extend was not sent again and needs manual reconciliation of the invoice and the order.';
 
     public const MSG_RENEW_NO_EXPIRY = 'The current expiry date of :domain could not be read from Enom, so the renewal was not sent.';
 
@@ -84,6 +93,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
     /** How long a paid command waits for another one to release the record. */
     public float $pendingLockSeconds = 10.0;
+
+    /** @var (\Closure(): int)|null Tests set a fixed clock. Live installs use time(). */
+    public ?\Closure $clock = null;
 
     /** Why the last request failed: transport, reply (unreadable or contradictory), or api (Enom ErrCount above 0). */
     private string $lastFailure = '';
@@ -447,11 +459,55 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             'NumYears' => $domain->getRegistrationPeriod() ?: 1,
             'EndUserIP' => $this->_endUserIp(),
         ];
-        $this->_sendPaid('Extend', $extend, $domain, (int) $extend['NumYears'], function () use ($domain): array {
-            return ['expiry_before' => $this->_expiryBeforeRenewal($domain)];
+        $years = (int) $extend['NumYears'];
+        $this->_sendPaid('Extend', $extend, $domain, $years, function () use ($domain, $years): array {
+            $before = $this->_expiryBeforeRenewal($domain);
+
+            return [
+                'expiry_before' => $before,
+                'target' => $this->_renewalTarget($before, $years),
+                'renewal_of' => $this->_renewalOf($domain, $years),
+            ];
         });
 
         return true;
+    }
+
+    /**
+     * Host contract: call after FOSSBilling has stored the renewed expiry and marked the
+     * renewal invoice item executed. It removes the record of the renewal Enom confirmed, so
+     * the next paid renewal of the domain can be sent. Until then, or until 30 days have
+     * passed, another renewal of the domain stops for manual reconciliation.
+     *
+     * @return bool true when a confirmed renewal was recorded and its record removed
+     */
+    public function confirmRenewalRecorded(Registrar_Domain $domain): bool
+    {
+        $name = $this->_paidDomain($domain);
+        $local = $this->_hostExpiry($domain);
+        $removed = $this->_updateRecords('Extend', function (array $records) use ($name, $local): array {
+            $found = $this->_findRecord($records, 'Extend', $name);
+            if ($found === null || ($found[1]['state'] ?? '') !== 'remote_confirmed') {
+                return [$records, null];
+            }
+            $target = (string) ($found[1]['target'] ?? '');
+            if ($local === null || $target === '' || $local < $target) {
+                return [$records, false];
+            }
+            unset($records[$found[0]]);
+
+            return [$records, (string) ($found[1]['order_id'] ?? '')];
+        });
+        if (is_string($removed)) {
+            $this->_log('info', 'Enom Extend for ' . $name . ' recorded by FOSSBilling, record cleared: order=' . $removed);
+
+            return true;
+        }
+        if ($removed === false) {
+            $this->_log('err', 'Enom Extend for ' . $name . ' was not cleared: FOSSBilling does not show the renewed expiry yet');
+        }
+
+        return false;
     }
 
     /**
@@ -1197,6 +1253,12 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $find = fn (array $records): ?array => $this->_findRecord($records, $command, $name);
 
         $found = $this->_updateRecords($command, static fn (array $records): array => [$records, $find($records)]);
+        if ($found !== null && ($found[1]['state'] ?? '') === 'remote_confirmed') {
+            if ($this->_alreadyRenewed($domain, $name, $years, $found[0], $found[1])) {
+                return [];
+            }
+            $found = null;
+        }
         if ($found !== null) {
             return $this->_reconcile($command, $domain, $name, $years, $found[0], $found[1]);
         }
@@ -1209,7 +1271,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             'mode' => $this->_isSandbox() ? 'test' : 'live',
             'op_id' => bin2hex(random_bytes(16)),
             'state' => 'reserved',
-            'reserved_at' => gmdate('c'),
+            'reserved_at' => gmdate('c', $this->_now()),
             'years' => max(0, $years),
         ], $preflight());
         $key = $this->_recordKey($command, $name);
@@ -1241,7 +1303,11 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             throw new Registrar_Exception(self::MSG_PAID_NOT_CONFIRMED, [':command' => $command, ':domain' => $name]);
         }
         $this->lastFailure = '';
-        $this->_releaseRecord($command, $key, $record['op_id'], 'confirmed');
+        if ($command === 'Extend') {
+            $this->_confirmRenewal($key, $record['op_id'], (string) $this->_firstKey($data, ['OrderID', 'orderid']), 'confirmed');
+        } else {
+            $this->_releaseRecord($command, $key, $record['op_id'], 'confirmed');
+        }
 
         return $data;
     }
@@ -1259,9 +1325,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $proof = 'no proof';
         try {
             $reserved = strtotime((string) ($record['reserved_at'] ?? $record['time'] ?? ''));
-            if ($reserved === false || $reserved > time() + 86400) {
+            if ($reserved === false || $reserved > $this->_now() + 86400) {
                 $proof = 'no reservation time';
-            } elseif (time() - $reserved > self::PAID_RECORD_MAX_AGE) {
+            } elseif ($this->_now() - $reserved > self::PAID_RECORD_MAX_AGE) {
                 $proof = 'record older than 30 days';
             } else {
                 $recordYears = (int) ($record['years'] ?? $years);
@@ -1288,9 +1354,124 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             throw new Registrar_Exception(self::MSG_PAID_PENDING, [':command' => $command, ':domain' => $name]);
         }
 
-        $this->_releaseRecord($command, $key, isset($record['op_id']) ? (string) $record['op_id'] : null, 'reconciled from Enom');
+        $opId = isset($record['op_id']) ? (string) $record['op_id'] : null;
+        if ($command === 'Extend') {
+            $this->_confirmRenewal($key, $opId, '', 'reconciled from Enom');
+        } else {
+            $this->_releaseRecord($command, $key, $opId, 'reconciled from Enom');
+        }
 
         return [];
+    }
+
+    /**
+     * Enom already carried out a renewal of this domain that FOSSBilling may not have recorded.
+     *
+     * The same renewal again (the host still shows the expiry it renewed from) is answered
+     * from Enom without a send. A different one is sent only after the earlier one is recorded.
+     * Anything else could be a retry of the same payment after the host stored the new expiry,
+     * or a new payment: it stops for manual reconciliation and sends nothing.
+     *
+     * @param array<string, mixed> $record
+     *
+     * @return bool true when this call is the renewal Enom already did; false when the earlier one is recorded and cleared
+     */
+    private function _alreadyRenewed(Registrar_Domain $domain, string $name, int $years, string $key, array $record): bool
+    {
+        $order = (string) ($record['order_id'] ?? '');
+        $trace = 'op=' . (string) ($record['op_id'] ?? 'legacy') . ' order=' . ($order !== '' ? $order : 'unknown') . ' record=' . $key . ' file=' . $this->pendingPath();
+        if (hash_equals((string) ($record['renewal_of'] ?? ''), $this->_renewalOf($domain, $years))) {
+            try {
+                $proof = $this->_renewalProof($domain, (string) ($record['expiry_before'] ?? ''), (int) ($record['years'] ?? $years));
+            } catch (Registrar_Exception $e) {
+                $proof = 'lookup failed: ' . $e->getMessage();
+            }
+            if ($proof === '') {
+                $this->_log('info', 'Enom Extend for ' . $name . ' already done, not sent again: ' . $trace);
+
+                return true;
+            }
+            $this->_log('err', 'Enom Extend for ' . $name . ' needs manual reconciliation (' . $proof . '); ' . $trace);
+
+            throw new Registrar_Exception(self::MSG_PAID_PENDING, [':command' => 'Extend', ':domain' => $name]);
+        }
+
+        $target = (string) ($record['target'] ?? '');
+        $local = $this->_hostExpiry($domain);
+        $confirmed = strtotime((string) ($record['confirmed_at'] ?? ''));
+        if ($target !== '' && $local !== null && $local >= $target
+            && $confirmed !== false && $this->_now() - $confirmed >= self::RENEWAL_RECORDED_AFTER) {
+            $this->_releaseRecord('Extend', $key, isset($record['op_id']) ? (string) $record['op_id'] : null, 'recorded by FOSSBilling, expiry ' . $local);
+
+            return false;
+        }
+        $this->_log(
+            'err',
+            'Enom Extend for ' . $name . ' needs manual reconciliation: Enom renewed it to ' . ($target !== '' ? $target : 'an unknown date')
+            . ' and FOSSBilling has not recorded that renewal (host expiry ' . ($local ?? 'none') . '); ' . $trace
+            . '. If the invoice item for that renewal is executed, call confirmRenewalRecorded() or remove the record, then renew again.'
+        );
+
+        throw new Registrar_Exception(self::MSG_RENEW_NOT_RECORDED, [':domain' => $name]);
+    }
+
+    /**
+     * Keep the record of a renewal Enom carried out, with its order and target, until the host records it.
+     */
+    private function _confirmRenewal(string $key, ?string $opId, string $orderId, string $why): void
+    {
+        $orderId = preg_match('/^0*[1-9]\d*$/', trim($orderId)) === 1 ? trim($orderId) : '';
+        $now = gmdate('c', $this->_now());
+        try {
+            $this->_updateRecords('Extend', function (array $records) use ($key, $opId, $orderId, $now): array {
+                if (isset($records[$key]) && ($opId === null || ($records[$key]['op_id'] ?? null) === $opId)) {
+                    $row = $records[$key];
+                    $row['state'] = 'remote_confirmed';
+                    $row['confirmed_at'] = $now;
+                    $row['order_id'] = $orderId !== '' ? $orderId : (string) ($row['order_id'] ?? '');
+                    $row['target'] ??= $this->_renewalTarget((string) ($row['expiry_before'] ?? ''), (int) ($row['years'] ?? 0));
+                    unset($row['unknown_at'], $row['legacy']);
+                    $records[$key] = $row;
+                }
+
+                return [$records, null];
+            });
+            $this->_log('info', 'Enom Extend ' . $why . ', kept until FOSSBilling records it: order=' . ($orderId !== '' ? $orderId : 'unknown') . ' record=' . $key);
+        } catch (Registrar_Exception) {
+            $this->_log('err', 'Enom Extend ' . $why . ' but the record could not be updated; it stays and blocks the next renewal until reconciled: ' . $key . ' file=' . $this->pendingPath());
+        }
+    }
+
+    /**
+     * The renewal this call asks for: the domain, the expiry FOSSBilling holds before it, and the years.
+     */
+    private function _renewalOf(Registrar_Domain $domain, int $years): string
+    {
+        return hash('sha256', $this->_recordKey('Extend', $this->_paidDomain($domain)) . '|' . ($this->_hostExpiry($domain) ?? '') . '|' . max(0, $years));
+    }
+
+    /**
+     * The expiry date FOSSBilling holds for the domain (Servicedomain::_getD sets it from expires_at), as Y-m-d.
+     */
+    private function _hostExpiry(Registrar_Domain $domain): ?string
+    {
+        $time = $domain->getExpirationTime();
+
+        return is_numeric($time) && (int) $time > 0 ? gmdate('Y-m-d', (int) $time) : null;
+    }
+
+    private function _renewalTarget(string $before, int $years): ?string
+    {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $before, $m) !== 1 || $years < 1) {
+            return null;
+        }
+
+        return gmdate('Y-m-d', $this->_addYears(gmmktime(12, 0, 0, (int) $m[2], (int) $m[3], (int) $m[1]), $years));
+    }
+
+    private function _now(): int
+    {
+        return $this->clock !== null ? ($this->clock)() : time();
     }
 
     /**
@@ -1488,11 +1669,12 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     private function _markUnknown(string $command, string $key, string $opId, \Throwable $error): void
     {
         $this->_log('err', 'Enom ' . $command . ' outcome unknown, record kept: op=' . $opId . ' record=' . $key . ' file=' . $this->pendingPath() . ' (' . $error->getMessage() . ')');
+        $now = gmdate('c', $this->_now());
         try {
-            $this->_updateRecords($command, static function (array $records) use ($key, $opId): array {
+            $this->_updateRecords($command, static function (array $records) use ($key, $opId, $now): array {
                 if (($records[$key]['op_id'] ?? null) === $opId) {
                     $records[$key]['state'] = 'unknown';
-                    $records[$key]['unknown_at'] = gmdate('c');
+                    $records[$key]['unknown_at'] = $now;
                 }
 
                 return [$records, null];
