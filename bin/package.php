@@ -15,12 +15,6 @@ if (preg_match('/^\d+\.\d+\.\d+$/', $version) !== 1) {
 $entries = [
     'library/Registrar/Adapter/Enom.php' => $root . '/src/library/Registrar/Adapter/Enom.php',
     'icon.svg' => $root . '/icon.svg',
-    'docs/README.md' => $root . '/README.md',
-    'docs/CHANGELOG.md' => $root . '/CHANGELOG.md',
-    'docs/LICENSE' => $root . '/LICENSE',
-    'docs/ote-checklist.md' => $root . '/docs/ote-checklist.md',
-    'docs/locale/ar_SA.po' => $root . '/docs/locale/ar_SA.po',
-    'docs/fossbilling-core-registered-at.patch' => $root . '/docs/fossbilling-core-registered-at.patch',
 ];
 
 $files = [];
@@ -55,6 +49,17 @@ foreach (array_keys($files) as $name) {
     echo $name . PHP_EOL;
 }
 
+function package_repo_only(string $name): bool
+{
+    foreach (['.github/', '.gitignore', '.gitattributes', 'tests/', 'phpunit.xml', 'phpunit.xml.dist', 'composer.json', 'composer.lock', 'bin/', 'docs/'] as $prefix) {
+        if ($name === $prefix || str_starts_with($name, $prefix)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function directory_lf(string $bytes): string
 {
     $text = str_replace("\r\n", "\n", $bytes);
@@ -74,7 +79,7 @@ function directory_assert_package(string $zipPath, array $files): void
         exit(1);
     }
     foreach ($files as $name => $data) {
-        if (str_contains($name, '\\') || str_starts_with($name, 'src/') || $name === 'src') {
+        if (str_contains($name, '\\') || str_starts_with($name, 'src/') || $name === 'src' || package_repo_only($name)) {
             fwrite(STDERR, "refusing path $name\n");
             exit(1);
         }

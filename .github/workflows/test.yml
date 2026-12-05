@@ -22,6 +22,8 @@ jobs:
         run: find src tests tools bin -name '*.php' -not -path 'tests/fossbilling-0.8.9/core/*' -print0 | xargs -0 -n1 php -l
       - name: Build the directory package and validate its root manifest
         run: php bin/package.php
+      - name: Package excludes repo-only files
+        run: php tests/package.php
       - name: Validate composer.json
         run: composer validate --strict --no-check-lock
       - run: composer update --no-interaction --prefer-dist
