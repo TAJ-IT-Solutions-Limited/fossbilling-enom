@@ -70,16 +70,17 @@ final class ArabicLocaleTest extends TestCase
         }
     }
 
-    public function testThePackageShipsThePoFile(): void
+    public function testThePackageOmitsRepoOnlyFiles(): void
     {
         $out = [];
         exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/package.php') . ' 2>&1', $out, $exit);
         self::assertSame(0, $exit, implode("\n", $out));
-        self::assertContains('docs/locale/ar_SA.po', $out);
-        $zip = (string) file_get_contents(trim($out[0]));
-        $po = str_replace("\r\n", "\n", (string) file_get_contents(dirname(__DIR__) . '/docs/locale/ar_SA.po'));
-        self::assertStringContainsString('docs/locale/ar_SA.po', $zip);
-        self::assertStringContainsString($po, $zip, 'the packaged PO is the repository file, stored as is');
+        $names = array_slice($out, 2);
+        foreach ($names as $name) {
+            self::assertDoesNotMatchRegularExpression('/^(?:\.github\/|\.git|tests\/|phpunit|composer\.|bin\/|docs\/)/', $name, $name);
+        }
+        self::assertNotContains('docs/locale/ar_SA.po', $names);
+        self::assertContains('library/Registrar/Adapter/Enom.php', $names);
     }
 
     public function testThePoFileIsUtf8WithoutDuplicates(): void
