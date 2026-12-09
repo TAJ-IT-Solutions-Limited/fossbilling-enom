@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.8-wpps';
+    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.9-wpps-renewflag';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -821,16 +821,39 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /**
      * Turn off Enom-side WPPS auto-renew; Taj Host bills renewals.
      *
-     * @see https://api.enom.com/docs/SetRenew SetRenew (WPPSRenew=0)
+     * SetRenew lists RenewFlag as required and WPPSRenew as optional; read the domain flag via GetRenew
+     * and pass it unchanged so only WPPS auto-renew changes.
+     *
+     * @see https://api.enom.com/docs/GetRenew GetRenew (RenewName)
+     * @see https://api.enom.com/docs/SetRenew SetRenew (RenewFlag, WPPSRenew)
      */
     private function _ensureWppsAutoRenewOff(Registrar_Domain $domain): void
     {
         $base = $this->_wppsDomainParams($domain);
         try {
-            $this->_makeRequest('SetRenew', array_merge($base, ['WPPSRenew' => '0']));
+            $renewFlag = $this->_readDomainRenewFlag($domain);
+            $this->_makeRequest('SetRenew', array_merge($base, [
+                'RenewFlag' => $renewFlag,
+                'WPPSRenew' => '0',
+            ]));
         } catch (Registrar_Exception $e) {
             $this->_log('warning', 'Enom SetRenew WPPSRenew=0 for ' . $domain->getName() . ': ' . $e->getMessage());
         }
+    }
+
+    /**
+     * @see https://api.enom.com/docs/GetRenew GetRenew
+     */
+    private function _readDomainRenewFlag(Registrar_Domain $domain): string
+    {
+        $base = $this->_wppsDomainParams($domain);
+        $data = $this->_makeRequest('GetRenew', array_merge($base, ['responsetype' => 'text']));
+        $flag = $this->_firstKey($data, ['RenewName', 'RenewFlag', 'renewname', 'renewflag']);
+        if ($flag === null) {
+            return '0';
+        }
+
+        return $this->_isTrue($flag) ? '1' : '0';
     }
 
     /**
