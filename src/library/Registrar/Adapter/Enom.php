@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-04-enom-1.0.6';
+    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.7-idprotect';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -562,6 +562,11 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             $domain->setStatus($status);
         }
 
+        $privacy = $this->readIdProtectEnabled($domain);
+        if ($privacy !== null && method_exists($domain, 'setPrivacyEnabled')) {
+            $domain->setPrivacyEnabled($privacy);
+        }
+
         return $domain;
     }
 
@@ -651,12 +656,102 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
     public function enablePrivacyProtection(Registrar_Domain $domain): bool
     {
-        throw new Registrar_Exception('WHOIS privacy is not implemented in this Enom adapter');
+        $base = $this->_wppsDomainParams($domain);
+        $this->_makeRequest('PurchaseServices', array_merge($base, [
+            'Service' => 'WPPS',
+            'NumYears' => 1,
+            'RenewName' => 1,
+        ]));
+        $this->_makeRequest('EnableServices', array_merge($base, ['Service' => 'WPPS']));
+        if (method_exists($domain, 'setPrivacyEnabled')) {
+            $domain->setPrivacyEnabled(true);
+        }
+        $this->_log('info', 'Enom ID Protect enabled for ' . $domain->getName());
+
+        return true;
     }
 
     public function disablePrivacyProtection(Registrar_Domain $domain): bool
     {
-        throw new Registrar_Exception('WHOIS privacy is not implemented in this Enom adapter');
+        $base = $this->_wppsDomainParams($domain);
+        $this->_makeRequest('DisableServices', array_merge($base, ['Service' => 'WPPS']));
+        if (method_exists($domain, 'setPrivacyEnabled')) {
+            $domain->setPrivacyEnabled(false);
+        }
+        $this->_log('info', 'Enom ID Protect disabled for ' . $domain->getName());
+
+        return true;
+    }
+
+    /**
+     * Whether Enom documents ID Protect for this TLD (GetTLDDetails WPPSAvailable).
+     */
+    public function idProtectSupportedForDomain(Registrar_Domain $domain): bool
+    {
+        $tld = ltrim((string) $domain->getTld(false), '.');
+        if ($tld === '') {
+            return false;
+        }
+        try {
+            $data = $this->_makeRequest('GetTLDDetails', [
+                'TLD' => $tld,
+                'responsetype' => 'text',
+            ]);
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom GetTLDDetails for ID Protect on .' . $tld . ': ' . $e->getMessage());
+
+            return false;
+        }
+        foreach (['WPPSAvailable', 'IDProtectAvailable', 'IDProtect'] as $key) {
+            $v = $this->_firstKey($data, [$key]);
+            if ($v !== null && $this->_isTrue($v)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return bool|null true = masked, false = public, null = unknown
+     */
+    public function readIdProtectEnabled(Registrar_Domain $domain): ?bool
+    {
+        $base = $this->_wppsDomainParams($domain);
+        try {
+            $data = $this->_makeRequest('ServiceSelect', array_merge($base, ['Service' => 'WPPS']));
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom ServiceSelect WPPS for ' . $domain->getName() . ': ' . $e->getMessage());
+
+            return null;
+        }
+        $opt = $this->_firstKey($data, ['current-svc', 'CurrentSvc', 'currentsvc', 'CurrentOptionID']);
+        if ($opt === null) {
+            return null;
+        }
+        $id = trim((string) $opt);
+        if ($id === '1120') {
+            return true;
+        }
+        if ($id === '1123') {
+            return false;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{SLD: string, TLD: string}
+     */
+    private function _wppsDomainParams(Registrar_Domain $domain): array
+    {
+        $sld = trim((string) $domain->getSld());
+        $tld = ltrim((string) $domain->getTld(false), '.');
+        if ($sld === '' || $tld === '') {
+            throw new Registrar_Exception('Domain SLD and TLD are required for ID Protect');
+        }
+
+        return ['SLD' => $sld, 'TLD' => $tld];
     }
 
     public function lock(Registrar_Domain $domain): bool
