@@ -29,36 +29,90 @@ final class IdProtectTest extends TestCase
         return $d;
     }
 
-    public function testEnablePrivacyRunsPurchaseServicesThenEnableServices(): void
+    private function commandAt(FakeEnomClient $client, int $index): string
     {
+        return (string) ($client->calls[$index][2]['body']['command'] ?? '');
+    }
+
+    private function bodyAt(FakeEnomClient $client, int $index): array
+    {
+        return $client->calls[$index][2]['body'] ?? [];
+    }
+
+  /** No existing WPPS subscription. */
+    public function testFirstEnablePurchasesWithRenewNameZeroThenEnables(): void
+    {
+        $noSub = "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=0\nDone=true\n";
+        $afterPurchase = "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=1\nWPPSEnabled=0\nWPPSExpDate=2030-01-01\nDone=true\n";
         $client = new FakeEnomClient([
+            $noSub,
             "ErrCount=0\nCommand=PurchaseServices\nDone=true\n",
+            $afterPurchase,
             "ErrCount=0\nCommand=EnableServices\nDone=true\n",
+            "ErrCount=0\nCommand=SetRenew\nDone=true\n",
         ]);
         $adapter = $this->adapter($client);
         $this->assertTrue($adapter->enablePrivacyProtection($this->domain()));
-        $this->assertSame('PurchaseServices', $client->calls[0][2]['body']['command'] ?? '');
-        $this->assertSame('EnableServices', $client->calls[1][2]['body']['command'] ?? '');
-        $this->assertSame('WPPS', $client->calls[0][2]['body']['Service'] ?? '');
+        $this->assertSame('GetWPPSInfo', $this->commandAt($client, 0));
+        $this->assertSame('PurchaseServices', $this->commandAt($client, 1));
+        $this->assertSame(0, $this->bodyAt($client, 1)['RenewName'] ?? null);
+        $this->assertSame('EnableServices', $this->commandAt($client, 3));
+        $this->assertSame('SetRenew', $this->commandAt($client, 4));
+        $this->assertSame('0', $this->bodyAt($client, 4)['WPPSRenew'] ?? null);
     }
 
-    public function testDisablePrivacyUsesDisableServices(): void
+    public function testReEnableSkipsPurchaseWhenSubscriptionStillActive(): void
+    {
+        $activeDisabled = "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=1\nWPPSEnabled=0\nWPPSExpDate=2030-06-01\nDone=true\n";
+        $client = new FakeEnomClient([
+            $activeDisabled,
+            "ErrCount=0\nCommand=EnableServices\nDone=true\n",
+            "ErrCount=0\nCommand=SetRenew\nDone=true\n",
+        ]);
+        $adapter = $this->adapter($client);
+        $this->assertTrue($adapter->enablePrivacyProtection($this->domain()));
+        $this->assertSame('GetWPPSInfo', $this->commandAt($client, 0));
+        $this->assertSame('EnableServices', $this->commandAt($client, 1));
+        $this->assertCount(3, $client->calls);
+    }
+
+    public function testRenewIdProtectCallsRenewServices(): void
+    {
+        $enabled = "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=1\nWPPSEnabled=1\nWPPSExpDate=2031-06-01\nDone=true\n";
+        $client = new FakeEnomClient([
+            "ErrCount=0\nCommand=RenewServices\nDone=true\n",
+            $enabled,
+            "ErrCount=0\nCommand=SetRenew\nDone=true\n",
+        ]);
+        $adapter = $this->adapter($client);
+        $this->assertTrue($adapter->renewIdProtect($this->domain()));
+        $this->assertSame('RenewServices', $this->commandAt($client, 0));
+        $this->assertSame('WPPS', $this->bodyAt($client, 0)['Service'] ?? '');
+        $this->assertSame(1, $this->bodyAt($client, 0)['NumYears'] ?? null);
+        $this->assertSame('SetRenew', $this->commandAt($client, 2));
+    }
+
+    public function testDisableTurnsOffServiceAndAutoRenew(): void
     {
         $client = new FakeEnomClient([
             "ErrCount=0\nCommand=DisableServices\nDone=true\n",
+            "ErrCount=0\nCommand=SetRenew\nDone=true\n",
         ]);
         $adapter = $this->adapter($client);
         $this->assertTrue($adapter->disablePrivacyProtection($this->domain()));
-        $this->assertSame('DisableServices', $client->calls[0][2]['body']['command'] ?? '');
+        $this->assertSame('DisableServices', $this->commandAt($client, 0));
+        $this->assertSame('SetRenew', $this->commandAt($client, 1));
+        $this->assertSame('0', $this->bodyAt($client, 1)['WPPSRenew'] ?? null);
     }
 
-    public function testReadIdProtectFromServiceSelectOption(): void
+    public function testReadIdProtectUsesGetWppsInfo(): void
     {
         $client = new FakeEnomClient([
-            "ErrCount=0\nCommand=ServiceSelect\ncurrent-svc=1120\nDone=true\n",
+            "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=1\nWPPSEnabled=1\nWPPSExpDate=2030-01-01\nDone=true\n",
         ]);
         $adapter = $this->adapter($client);
         $this->assertTrue($adapter->readIdProtectEnabled($this->domain()));
+        $this->assertSame('GetWPPSInfo', $this->commandAt($client, 0));
     }
 
     public function testGetTldDetailsWppsAvailable(): void

@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.7-idprotect';
+    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.8-wpps';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -654,15 +654,30 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         throw new Registrar_Exception('Contact updates via Enom API are not implemented in this adapter');
     }
 
+    /**
+     * First-time activation only (after customer paid). Never sets Enom auto-renew.
+     *
+     * @see https://api.enom.com/docs/purchaseservices PurchaseServices (Service=WPPS, RenewName default 0)
+     * @see https://api.enom.com/docs/enable-services EnableServices
+     * @see https://api.enom.com/docs/get-wpps-info GetWPPSInfo
+     */
     public function enablePrivacyProtection(Registrar_Domain $domain): bool
     {
         $base = $this->_wppsDomainParams($domain);
-        $this->_makeRequest('PurchaseServices', array_merge($base, [
-            'Service' => 'WPPS',
-            'NumYears' => 1,
-            'RenewName' => 1,
-        ]));
-        $this->_makeRequest('EnableServices', array_merge($base, ['Service' => 'WPPS']));
+        $info = $this->_fetchWppsInfo($domain);
+        $needsPurchase = !$this->_wppsSubscriptionActive($info);
+        if ($needsPurchase) {
+            $this->_makeRequest('PurchaseServices', array_merge($base, [
+                'Service' => 'WPPS',
+                'NumYears' => 1,
+                'RenewName' => 0,
+            ]));
+            $info = $this->_fetchWppsInfo($domain);
+        }
+        if (!$this->_wppsEnabledFlag($info)) {
+            $this->_makeRequest('EnableServices', array_merge($base, ['Service' => 'WPPS']));
+        }
+        $this->_ensureWppsAutoRenewOff($domain);
         if (method_exists($domain, 'setPrivacyEnabled')) {
             $domain->setPrivacyEnabled(true);
         }
@@ -671,10 +686,39 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         return true;
     }
 
+    /**
+     * Paid renewal at Enom (after FOSSBilling renewal invoice is paid).
+     *
+     * @see https://api.enom.com/docs/renew-services RenewServices (Service=WPPS)
+     */
+    public function renewIdProtect(Registrar_Domain $domain): bool
+    {
+        $base = $this->_wppsDomainParams($domain);
+        $this->_makeRequest('RenewServices', array_merge($base, [
+            'Service' => 'WPPS',
+            'NumYears' => 1,
+        ]));
+        if (!$this->_wppsEnabledFlag($this->_fetchWppsInfo($domain))) {
+            $this->_makeRequest('EnableServices', array_merge($base, ['Service' => 'WPPS']));
+        }
+        $this->_ensureWppsAutoRenewOff($domain);
+        if (method_exists($domain, 'setPrivacyEnabled')) {
+            $domain->setPrivacyEnabled(true);
+        }
+        $this->_log('info', 'Enom ID Protect renewed for ' . $domain->getName());
+
+        return true;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/disable-services DisableServices
+     * @see https://api.enom.com/docs/SetRenew SetRenew (WPPSRenew=0)
+     */
     public function disablePrivacyProtection(Registrar_Domain $domain): bool
     {
         $base = $this->_wppsDomainParams($domain);
         $this->_makeRequest('DisableServices', array_merge($base, ['Service' => 'WPPS']));
+        $this->_ensureWppsAutoRenewOff($domain);
         if (method_exists($domain, 'setPrivacyEnabled')) {
             $domain->setPrivacyEnabled(false);
         }
@@ -714,30 +758,79 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
     /**
      * @return bool|null true = masked, false = public, null = unknown
+     *
+     * @see https://api.enom.com/docs/get-wpps-info GetWPPSInfo (WPPSEnabled)
      */
     public function readIdProtectEnabled(Registrar_Domain $domain): ?bool
     {
-        $base = $this->_wppsDomainParams($domain);
         try {
-            $data = $this->_makeRequest('ServiceSelect', array_merge($base, ['Service' => 'WPPS']));
+            $info = $this->_fetchWppsInfo($domain);
         } catch (Registrar_Exception $e) {
-            $this->_log('warning', 'Enom ServiceSelect WPPS for ' . $domain->getName() . ': ' . $e->getMessage());
+            $this->_log('warning', 'Enom GetWPPSInfo for ' . $domain->getName() . ': ' . $e->getMessage());
 
             return null;
         }
-        $opt = $this->_firstKey($data, ['current-svc', 'CurrentSvc', 'currentsvc', 'CurrentOptionID']);
-        if ($opt === null) {
-            return null;
-        }
-        $id = trim((string) $opt);
-        if ($id === '1120') {
-            return true;
-        }
-        if ($id === '1123') {
+        if (!$this->_wppsSubscriptionActive($info)) {
             return false;
         }
 
-        return null;
+        return $this->_wppsEnabledFlag($info);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function _fetchWppsInfo(Registrar_Domain $domain): array
+    {
+        $base = $this->_wppsDomainParams($domain);
+
+        return $this->_makeRequest('GetWPPSInfo', array_merge($base, ['responsetype' => 'text']));
+    }
+
+    /**
+     * @param array<string, mixed> $info GetWPPSInfo response
+     */
+    private function _wppsSubscriptionActive(array $info): bool
+    {
+        $exists = $this->_firstKey($info, ['WPPSExists', 'WppsExists', 'wppsexists']);
+        if ($exists === null || !$this->_isTrue($exists)) {
+            return false;
+        }
+        $expRaw = $this->_firstKey($info, ['WPPSExpDate', 'WppsExpDate', 'wppsexpdate', 'WPPSExpdate']);
+        if ($expRaw === null || trim((string) $expRaw) === '') {
+            return true;
+        }
+        $ts = strtotime((string) $expRaw);
+        if ($ts === false) {
+            return true;
+        }
+
+        return $ts >= strtotime('today UTC');
+    }
+
+    /**
+     * @param array<string, mixed> $info
+     */
+    private function _wppsEnabledFlag(array $info): bool
+    {
+        $enabled = $this->_firstKey($info, ['WPPSEnabled', 'WppsEnabled', 'wppenabled']);
+
+        return $enabled !== null && $this->_isTrue($enabled);
+    }
+
+    /**
+     * Turn off Enom-side WPPS auto-renew; Taj Host bills renewals.
+     *
+     * @see https://api.enom.com/docs/SetRenew SetRenew (WPPSRenew=0)
+     */
+    private function _ensureWppsAutoRenewOff(Registrar_Domain $domain): void
+    {
+        $base = $this->_wppsDomainParams($domain);
+        try {
+            $this->_makeRequest('SetRenew', array_merge($base, ['WPPSRenew' => '0']));
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom SetRenew WPPSRenew=0 for ' . $domain->getName() . ': ' . $e->getMessage());
+        }
     }
 
     /**
