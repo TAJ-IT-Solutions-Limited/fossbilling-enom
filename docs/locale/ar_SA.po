@@ -40,6 +40,9 @@ msgstr "تفيد Enom بأن النطاق :domain لا يمكن طلبه بهذ�
 msgid "The domain is locked. Unlock it before requesting the transfer (auth) code."
 msgstr "النطاق مقفل. ألغِ القفل قبل طلب رمز النقل (Auth)."
 
+msgid "The transfer code has been emailed to the domain owner's email address."
+msgstr "أُرسل رمز النقل إلى بريد صاحب النطاق."
+
 msgid "Changing the registrant name, organisation, or email can lock transfers for 60 days. Confirm you understand before saving."
 msgstr "تغيير اسم أو جهة أو بريد المسجّل قد يقيّد النقل لمدة 60 يومًا. أكّد أنك تفهم ذلك قبل الحفظ."
 
