@@ -106,7 +106,7 @@ final class SecretDiagnosticsTest extends TestCase
         $client = new FakeEnomClient([
             "ErrCount=0\nreg-lock=0\nDone=true\n",
             "ErrCount=0\nDone=true\nEPPEmailMessage=Email has been sent.\nAuthCode=" . self::CODE . "\n",
-            "ErrCount=1\nErr1=Domain " . self::CODE . " not found\n",
+            "ErrCount=1\nErr1=Domain example.com not found\n",
             enom_get_domain_details_sidecars()[0],
             enom_get_domain_details_sidecars()[1],
         ]);
