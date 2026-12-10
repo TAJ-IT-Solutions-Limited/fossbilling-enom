@@ -92,6 +92,19 @@ final class DomainManagementTest extends TestCase
         $this->assertSame('+971.500000000', $body['RegistrantPhone'] ?? null);
     }
 
+    public function testIrtpOptOutSentOnRegistrantContactsWhenFlagSet(): void
+    {
+        $existing = "ErrCount=0\nRegistrantFirstName=Ada\nRegistrantLastName=Lovelace\nRegistrantEmailAddress=ada@example.com\nDone=true\n";
+        $ok = "ErrCount=0\nDone=true\n";
+        $client = new FakeEnomClient([$existing, $ok, $ok, $ok, $existing]);
+        $adapter = $this->adapter($client);
+        $adapter->contactsIrtpAcknowledged = true;
+        $adapter->contactsIrtpOptOut = true;
+        $adapter->modifyContact(enom_test_domain());
+        $body = $client->calls[1][2]['body'];
+        $this->assertSame('True', $body['IRTPOptOut'] ?? null);
+    }
+
     public function testIrtpWarningWhenRegistrantEmailChangesWithoutAcknowledgement(): void
     {
         $existing = "ErrCount=0\nRegistrantFirstName=Ada\nRegistrantLastName=Lovelace\nRegistrantEmailAddress=old@example.com\nDone=true\n";
