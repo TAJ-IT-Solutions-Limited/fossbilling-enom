@@ -1,0 +1,78 @@
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/FakeEnomClient.php';
+
+final class SslCertificateTest extends TestCase
+{
+    private function adapter(FakeEnomClient $client): Registrar_Adapter_Enom
+    {
+        $adapter = new Registrar_Adapter_Enom([
+            'uid' => 'fixture-user',
+            'pw' => 'fixture-pass',
+            'end_user_ip' => '203.0.113.10',
+        ]);
+        $adapter->setHttpClient($client);
+
+        return $adapter;
+    }
+
+    private function fixture(string $name): string
+    {
+        return (string) file_get_contents(__DIR__ . '/fixtures/enom-docs/' . $name);
+    }
+
+    public function testGetSslProductCostUsesPeGetProductPrice(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-pe-essential-price.txt')]);
+        $adapter = $this->adapter($client);
+        $this->assertSame('9.50', $adapter->getSslProductCost('Certificate-Comodo-Essential'));
+        $this->assertSame('PE_GetProductPrice', $client->calls[0][2]['body']['command'] ?? null);
+        $this->assertSame('211', (string) ($client->calls[0][2]['body']['ProductType'] ?? ''));
+    }
+
+    public function testPurchaseSslCertificateReturnsCertAndOrderIds(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-purchase-services.txt')]);
+        $adapter = $this->adapter($client);
+        $out = $adapter->purchaseSslCertificate('Certificate-Comodo-Essential', 1);
+        $this->assertSame(9001, $out['cert_id']);
+        $this->assertSame(8001, $out['order_id']);
+        $this->assertSame('PurchaseServices', $client->calls[0][2]['body']['command'] ?? null);
+        $this->assertSame('Certificate-Comodo-Essential', $client->calls[0][2]['body']['Service'] ?? null);
+    }
+
+    public function testPurchaseSslSurfacesEnomError(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-purchase-error.txt')]);
+        $adapter = $this->adapter($client);
+        $this->expectException(Registrar_Exception::class);
+        $adapter->purchaseSslCertificate('Certificate-Comodo-Essential');
+    }
+
+    public function testTestSslApiCallsCertGetCerts(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-cert-get-certs.txt')]);
+        $adapter = $this->adapter($client);
+        $out = $adapter->testSslApi();
+        $this->assertTrue($out['ok']);
+        $this->assertSame('CertGetCerts', $client->calls[0][2]['body']['command'] ?? null);
+    }
+
+    public function testCertParseCsrAndApproverEmails(): void
+    {
+        $client = new FakeEnomClient([
+            $this->fixture('ssl-cert-parse-csr.txt'),
+            $this->fixture('ssl-approver-emails.txt'),
+        ]);
+        $adapter = $this->adapter($client);
+        $parsed = $adapter->certParseCsr("-----BEGIN CERTIFICATE REQUEST-----\nMIIB...\n-----END CERTIFICATE REQUEST-----");
+        $this->assertSame('www.example.com', $parsed['CommonName'] ?? null);
+        $emails = $adapter->certGetApproverEmails('example.com');
+        $this->assertContains('admin@example.com', $emails);
+        $this->assertContains('hostmaster@example.com', $emails);
+    }
+}

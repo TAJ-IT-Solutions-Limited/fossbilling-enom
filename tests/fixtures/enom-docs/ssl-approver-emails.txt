@@ -1,0 +1,5 @@
+ErrCount=0
+Command=CertGetApproverEmail
+ApproverEmail=admin@example.com
+ApproverEmail2=hostmaster@example.com
+Done=true
