@@ -104,12 +104,20 @@ final class SecretDiagnosticsTest extends TestCase
     {
         $log = new CapturingBoxLog();
         $client = new FakeEnomClient([
-            "ErrCount=0\nDone=true\nAuthCode=" . self::CODE . "\n",
-            "ErrCount=1\nErr1=Domain " . self::CODE . " not found\n",
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            "ErrCount=0\nDone=true\nEPPEmailMessage=Email has been sent.\nAuthCode=" . self::CODE . "\n",
+            "ErrCount=1\nErr1=Domain example.com not found\n",
+            enom_get_domain_details_sidecars()[0],
+            enom_get_domain_details_sidecars()[1],
         ]);
         $adapter = $this->adapter($client, $log);
 
-        self::assertSame(self::CODE, $adapter->getEpp(enom_test_domain()));
+        try {
+            $adapter->getEpp(enom_test_domain());
+            self::fail('getEpp must not return the auth code');
+        } catch (Registrar_Exception $e) {
+            self::assertSame(Registrar_Adapter_Enom::MSG_EPP_EMAILED, $e->getMessage());
+        }
         try {
             $adapter->getDomainDetails(enom_test_domain());
         } catch (Registrar_Exception $e) {

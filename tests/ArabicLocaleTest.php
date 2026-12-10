@@ -42,7 +42,7 @@ final class ArabicLocaleTest extends TestCase
     {
         $constants = (new ReflectionClass(Registrar_Adapter_Enom::class))->getConstants();
         $messages = array_filter($constants, static fn ($value, $name): bool => str_starts_with((string) $name, 'MSG_'), ARRAY_FILTER_USE_BOTH);
-        self::assertCount(6, $messages);
+        self::assertCount(10, $messages);
 
         $entries = self::entries();
         foreach ($messages as $name => $msgid) {

@@ -179,7 +179,7 @@ final class EnomRequestTest extends TestCase
   </services>
 </interface-response>
 XML;
-        $client = new FakeEnomClient([$xml]);
+        $client = new FakeEnomClient(enom_domain_details_bodies($xml));
         $domain = enom_test_domain();
         $domain->setRegistrationTime(1710000000);
         $this->adapter($client)->getDomainDetails($domain);
@@ -262,7 +262,7 @@ XML;
   <ErrCount>0</ErrCount>
 </interface-response>
 XML;
-        $client = new FakeEnomClient([$xml]);
+        $client = new FakeEnomClient(enom_domain_details_bodies($xml));
         $domain = new EnomStatusDomain();
         $domain->setSld('example');
         $domain->setTld('com');
@@ -302,7 +302,7 @@ XML;
             foreach (['UTC', 'Asia/Dubai', 'America/New_York'] as $zone) {
                 date_default_timezone_set($zone);
                 foreach (['11/6/2027', '11/6/2027 7:34:00 PM'] as $raw) {
-                    $client = $this->body(['ErrCount' => '0', 'expiration' => $raw]);
+                    $client = new FakeEnomClient(enom_domain_details_bodies($this->lines(['ErrCount' => '0', 'expiration' => $raw])));
                     $domain = enom_test_domain();
                     $this->adapter($client)->getDomainDetails($domain);
                     $stamp = (int) $domain->getExpirationTime();
@@ -422,37 +422,43 @@ XML;
         $this->assertSame('AE', $this->paidBody($client)['RegistrantCountry']);
     }
 
-    public function testGetEppReturnsTheAuthCode(): void
+    public function testGetEppEmailsTransferCodeViaSynchAuthInfo(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'AuthCode' => '  ABC123  ']);
-        $this->assertSame('ABC123', $this->adapter($client)->getEpp(enom_test_domain()));
-    }
-
-    public function testGetEppExplainsTheManualAlternativesWhenEnomRefuses(): void
-    {
-        $client = $this->body(['ErrCount' => '1', 'Err1' => 'Command not found']);
+        $client = new FakeEnomClient([
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            $this->lines(['ErrCount' => '0', 'EPPEmailMessage' => 'Email has been sent.', 'Done' => 'true']),
+        ]);
         $log = new CapturingBoxLog();
         $adapter = $this->adapter($client);
         $adapter->setLog($log);
         try {
             $adapter->getEpp(enom_test_domain());
-            $this->fail('getEpp must throw when Enom refuses GetAuthCode');
+            $this->fail('getEpp must signal email success without returning the auth code');
+        } catch (Registrar_Exception $e) {
+            $this->assertSame(Registrar_Adapter_Enom::MSG_EPP_EMAILED, $e->getMessage());
+            $this->assertSame(Registrar_Adapter_Enom::EPP_EMAILED_CODE, $e->getCode());
+        }
+        $body = $client->calls[1][2]['body'];
+        $this->assertSame('True', $body['EmailEPP'] ?? null);
+        $this->assertSame('True', $body['RunSynchAutoInfo'] ?? null);
+        $joined = implode("\n", array_merge($log->infos, $log->warnings, $log->errors));
+        $this->assertStringNotContainsString('ABC123', $joined);
+    }
+
+    public function testGetEppExplainsContactSupportWhenSynchAuthInfoFails(): void
+    {
+        $client = new FakeEnomClient([
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            $this->lines(['ErrCount' => '1', 'Err1' => 'Command not found']),
+        ]);
+        $log = new CapturingBoxLog();
+        $adapter = $this->adapter($client);
+        $adapter->setLog($log);
+        try {
+            $adapter->getEpp(enom_test_domain());
+            $this->fail('getEpp must throw when Enom refuses SynchAuthInfo');
         } catch (Registrar_Exception $e) {
             $this->assertClientAuthCodeFailure($e, $log, 'Command not found');
-        }
-    }
-
-    public function testGetEppExplainsTheManualAlternativesWhenNoCodeIsReturned(): void
-    {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true']);
-        $log = new CapturingBoxLog();
-        $adapter = $this->adapter($client);
-        $adapter->setLog($log);
-        try {
-            $adapter->getEpp(enom_test_domain());
-            $this->fail('getEpp must throw when GetAuthCode returns no code');
-        } catch (Registrar_Exception $e) {
-            $this->assertClientAuthCodeFailure($e, $log, 'no auth code');
         }
     }
 
@@ -471,7 +477,7 @@ XML;
         $this->assertStringNotContainsString('fixture-pass', $line);
         $this->assertStringContainsString('examplecom', $line);
         $this->assertStringContainsString($staffDetail, $line);
-        $this->assertStringContainsString('Retrieve it in the Enom control panel or send it with SynchAuthInfo', $line);
+        $this->assertStringContainsString('SynchAuthInfo failed', $line);
     }
 
     public function testAWriteWithoutDoneOrRrpCodeFailsClosed(): void

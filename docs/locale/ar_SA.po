@@ -36,3 +36,18 @@ msgstr "تعذّرت قراءة تاريخ انتهاء :domain الحالي م�
 
 msgid "Enom reports that :domain cannot be ordered this way, so the order was not sent."
 msgstr "تفيد Enom بأن النطاق :domain لا يمكن طلبه بهذه الطريقة، لذلك لم يُرسَل الطلب."
+
+msgid "The domain is locked. Unlock it before requesting the transfer (auth) code."
+msgstr "النطاق مقفل. ألغِ القفل قبل طلب رمز النقل (Auth)."
+
+msgid "The transfer code has been emailed to the domain owner's email address."
+msgstr "أُرسل رمز النقل إلى بريد صاحب النطاق."
+
+msgid "Changing the registrant name, organisation, or email can lock transfers for 60 days. Confirm you understand before saving."
+msgstr "تغيير اسم أو جهة أو بريد المسجّل قد يقيّد النقل لمدة 60 يومًا. أكّد أنك تفهم ذلك قبل الحفظ."
+
+msgid "The phone number must use international format (+country.number) with a valid country code."
+msgstr "يجب أن يكون رقم الهاتف بالصيغة الدولية (+رمز_الدولة.الرقم) مع رمز دولة صالح."
+
+msgid "Unlock only when you are transferring this domain to another registrar."
+msgstr "ألغِ القفل فقط عند نقل هذا النطاق إلى مسجّل آخر."

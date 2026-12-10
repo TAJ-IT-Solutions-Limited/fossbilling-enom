@@ -20,6 +20,12 @@ jobs:
       - name: Lint every PHP file
         # The unmodified FOSSBilling 0.8.9 core file needs PHP 8.3; CoreSecretFieldsTest loads it on 8.3 and later.
         run: find src tests tools bin -name '*.php' -not -path 'tests/fossbilling-0.8.9/core/*' -print0 | xargs -0 -n1 php -l
+      - name: Reject PHP 8.4-only chained new without parentheses
+        run: |
+          if rg -n 'new\s+\\?[A-Za-z0-9_\\]+->' src tests tools bin; then
+            echo 'Chained new without parentheses is PHP 8.4+ only; wrap the constructor in parentheses.'
+            exit 1
+          fi
       - name: Build the directory package and validate its root manifest
         run: php bin/package.php
       - name: Package excludes repo-only files

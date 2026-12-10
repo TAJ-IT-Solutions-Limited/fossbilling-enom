@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.10
+
+- Live billing test fixes (CL-EXT-0111 / CU-EXT-0117).
+  - Transfer code: use documented [SynchAuthInfo](https://api.enom.com/docs/synchauthinfo) with `EmailEPP=True` and `RunSynchAutoInfo=True`. The code is emailed to the registrant; it is never returned to FOSSBilling or logged.
+  - RAA: map [GetContacts](https://api.enom.com/docs/getcontacts) `RAA_StatusDesc` and `RAA_Status` (`False` → verified, `True` → pending) to readable labels for the admin UI.
+
+## 1.0.7
+
+- Domain management (CL-EXT-0106 / CU-EXT-0112).
+  - Registrar lock and unlock via [SetRegLock](https://api.enom.com/docs/SetRegLock); [GetRegLock](https://api.enom.com/docs/getreglock) during `getDomainDetails` keeps the FOSSBilling locked flag in sync with Enom.
+  - Contact updates via [Contacts](https://api.enom.com/docs/contacts) and [GetContacts](https://api.enom.com/docs/getcontacts): registrant, admin, and tech roles; UAE/no-postcode placeholder; phone validation; ICANN IRTP acknowledgement gate and optional `IRTPOptOut`.
+  - Transfer code: [GetAuthCode](https://api.enom.com/docs/GetAuthCode) is refused while the domain is locked (unlock first; no automatic unlock).
+  - RAA: `readRegistrantVerificationStatus()` and `resendRegistrantVerification()` via [RAA_ResendNotification](https://api.enom.com/docs/raa_resendnotification).
+  - Credentials: optional `api_token` field (preferred) with legacy `pw` fallback; sandbox already uses `resellertest.enom.com` when FOSSBilling test mode is on.
+  - TLD extended-attribute audit in `docs/tld-ext-attributes-audit.md`.
+- Arabic catalogue entries for new client-facing adapter messages.
+- Mocked tests in `tests/DomainManagementTest.php`.
+
 ## 1.0.6
 
 - Renewal lifecycle (review finding `fossbilling-enom-01`). Before, the paid-order record was removed as soon as Enom confirmed `Extend`. If `syncWhois`, storing the service, saving the order, or marking the invoice item executed then failed, FOSSBilling's retry sent a second paid `Extend`, including a retry by an admin requeue days later. Now:

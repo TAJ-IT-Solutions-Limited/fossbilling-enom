@@ -1,5 +1,7 @@
 # Unmodified FOSSBilling core files are checked by sha256; keep their bytes.
 tests/fossbilling-0.8.9/core/** -text
+src/library/Registrar/Adapter/Enom.php text eol=lf
+*.php text eol=lf
 .github export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore

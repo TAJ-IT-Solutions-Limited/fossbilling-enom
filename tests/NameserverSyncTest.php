@@ -126,7 +126,7 @@ namespace {
         public function testTwoNewNameserversReplaceFourOldOnes(): void
         {
             $domain = self::withFour();
-            self::adapter(new FakeEnomClient([self::info(['ns1.new.example', 'ns2.new.example'])]))->getDomainDetails($domain);
+            self::adapter(new FakeEnomClient(enom_domain_details_bodies(self::info(['ns1.new.example', 'ns2.new.example']))))->getDomainDetails($domain);
 
             self::assertSame(['ns1.new.example', 'ns2.new.example', null, null], self::slots($domain));
         }
@@ -134,18 +134,18 @@ namespace {
         public function testThreeReplaceFourAndFiveKeepTheFirstFour(): void
         {
             $domain = self::withFour();
-            self::adapter(new FakeEnomClient([self::info(['a.example', 'b.example', 'c.example'])]))->getDomainDetails($domain);
+            self::adapter(new FakeEnomClient(enom_domain_details_bodies(self::info(['a.example', 'b.example', 'c.example']))))->getDomainDetails($domain);
             self::assertSame(['a.example', 'b.example', 'c.example', null], self::slots($domain));
 
             $domain = self::withFour();
-            self::adapter(new FakeEnomClient([self::info(['a.example', 'b.example', 'c.example', 'd.example', 'e.example'])]))->getDomainDetails($domain);
+            self::adapter(new FakeEnomClient(enom_domain_details_bodies(self::info(['a.example', 'b.example', 'c.example', 'd.example', 'e.example']))))->getDomainDetails($domain);
             self::assertSame(['a.example', 'b.example', 'c.example', 'd.example'], self::slots($domain));
         }
 
         public function testTheTextReplyReplacesTheSetToo(): void
         {
             $domain = self::withFour();
-            self::adapter(new FakeEnomClient(["ErrCount=0\nDone=true\nNS1=t1.example\nNS2=t2.example\n"]))->getDomainDetails($domain);
+            self::adapter(new FakeEnomClient(enom_domain_details_bodies("ErrCount=0\nDone=true\nNS1=t1.example\nNS2=t2.example\n")))->getDomainDetails($domain);
 
             self::assertSame(['t1.example', 't2.example', null, null], self::slots($domain));
         }
@@ -154,7 +154,7 @@ namespace {
         {
             foreach (['no services block' => self::info(null), 'a dnsserver entry without hosts' => self::info([]), 'one host only' => self::info(['only.example'])] as $case => $reply) {
                 $domain = self::withFour();
-                self::adapter(new FakeEnomClient([$reply]))->getDomainDetails($domain);
+                self::adapter(new FakeEnomClient(enom_domain_details_bodies($reply)))->getDomainDetails($domain);
 
                 self::assertSame(['old1.example.net', 'old2.example.net', 'old3.example.net', 'old4.example.net'], self::slots($domain), $case);
             }
@@ -196,7 +196,7 @@ namespace {
                     return 3;
                 }
             };
-            $adapter = self::adapter(new FakeEnomClient([self::info(['ns1.new.example', 'ns2.new.example'])]));
+            $adapter = self::adapter(new FakeEnomClient(enom_domain_details_bodies(self::info(['ns1.new.example', 'ns2.new.example']))));
             $core = new class($adapter) extends \Box\Mod\Servicedomain\Service {
                 public function __construct(private readonly Registrar_Adapter_Enom $adapter)
                 {
