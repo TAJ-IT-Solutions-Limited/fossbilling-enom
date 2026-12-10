@@ -48,6 +48,31 @@ function enom_test_contact(array $fields = []): Registrar_Domain_Contact
     return $contact;
 }
 
+/**
+ * Extra mocked Enom replies after GetDomainInfo in getDomainDetails().
+ *
+ * @return list<string>
+ */
+function enom_get_domain_details_sidecars(): array
+{
+    return [
+        "ErrCount=0\nCommand=GetWPPSInfo\nWPPSExists=0\nDone=true\n",
+        "ErrCount=0\nCommand=GetRegLock\nreg-lock=0\nDone=true\n",
+    ];
+}
+
+/**
+ * @param string|list<string> $primary
+ *
+ * @return list<string>
+ */
+function enom_domain_details_bodies(string|array $primary): array
+{
+    $list = is_array($primary) ? $primary : [$primary];
+
+    return array_merge($list, enom_get_domain_details_sidecars());
+}
+
 function enom_test_domain(?Registrar_Domain_Contact $contact = null): Registrar_Domain
 {
     $domain = new Registrar_Domain();

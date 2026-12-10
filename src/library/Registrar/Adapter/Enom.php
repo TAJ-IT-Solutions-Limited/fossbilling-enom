@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-09-enom-1.0.9-wpps-renewflag';
+    public const ADAPTER_BUILD = '2026-12-10-enom-1.0.7-domain-management';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -65,6 +65,16 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     public const MSG_RENEW_NO_EXPIRY = 'The current expiry date of :domain could not be read from Enom, so the renewal was not sent.';
 
     public const MSG_NOT_AVAILABLE = 'Enom reports that :domain cannot be ordered this way, so the order was not sent.';
+
+    public const MSG_EPP_UNLOCK_FIRST = 'The domain is locked. Unlock it before requesting the transfer (auth) code.';
+
+    public const MSG_IRTP_ACK_REQUIRED = 'Changing the registrant name, organisation, or email can lock transfers for 60 days. Confirm you understand before saving.';
+
+    public const MSG_CONTACT_PHONE_INVALID = 'The phone number must use international format (+country.number) with a valid country code.';
+
+    public const IRTP_WARNING_CODE = 3011;
+
+    public const EPP_LOCKED_CODE = 3012;
 
     /**
      * PE_GetProductPrice product types for one year of a domain.
@@ -115,10 +125,17 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     private array $config = [
         'uid' => '',
         'pw' => '',
+        'api_token' => '',
         'sandbox' => false,
         'end_user_ip' => '',
         'premium_contact_url' => '',
     ];
+
+    /** Set true only after the client acknowledged the ICANN IRTP warning. */
+    public bool $contactsIrtpAcknowledged = false;
+
+    /** When true, sends IRTPOptOut=True on registrant contact updates where Enom allows it. */
+    public bool $contactsIrtpOptOut = false;
 
     /** @var object|null Test double. Production uses the parent HTTP client. */
     private ?\Symfony\Contracts\HttpClient\HttpClientInterface $httpClientOverride = null;
@@ -138,9 +155,15 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             );
         }
 
+        if (isset($options['api_token']) && is_string($options['api_token']) && strlen(trim($options['api_token'])) > 0) {
+            $this->config['api_token'] = trim($options['api_token']);
+        }
+
         if (isset($options['pw']) && is_string($options['pw']) && strlen(trim($options['pw'])) > 0) {
             $this->config['pw'] = trim($options['pw']);
-        } else {
+        }
+
+        if ($this->_apiPassword() === '') {
             throw new Registrar_Exception(
                 'The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing',
                 [':domain_registrar' => 'Enom', ':missing' => 'Enom API token'],
@@ -193,7 +216,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     public static function getConfig(): array
     {
         return [
-            'label' => 'Manages domains via the Enom reseller API. Use FOSSBilling test mode for the OTE host.',
+            'label' => 'Manages domains via the Enom reseller API. Enable FOSSBilling registrar test mode to use resellertest.enom.com (sandbox).',
             'form' => [
                 'uid' => [
                     'text',
@@ -203,12 +226,21 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
                         'required' => true,
                     ],
                 ],
-                'pw' => [
+                'api_token' => [
                     'password',
                     [
                         'label' => 'Enom API token',
-                        'description' => 'Enom API token (the pw parameter). Never logged or returned in errors.',
-                        'required' => true,
+                        'description' => 'Preferred credential (ApiToken_*). Sent as the pw parameter. Never logged or returned in errors.',
+                        'required' => false,
+                        'secret' => true,
+                    ],
+                ],
+                'pw' => [
+                    'password',
+                    [
+                        'label' => 'Enom account password (legacy)',
+                        'description' => 'Fallback when no API token is set. Never logged or returned in errors.',
+                        'required' => false,
                         'secret' => true,
                     ],
                 ],
@@ -567,6 +599,8 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             $domain->setPrivacyEnabled($privacy);
         }
 
+        $this->_syncRegLockToDomain($domain);
+
         return $domain;
     }
 
@@ -605,6 +639,11 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      */
     public function getEpp(Registrar_Domain $domain): string
     {
+        $locked = $this->_readRegLock($domain);
+        if ($locked === true || ($locked === null && method_exists($domain, 'getLocked') && $domain->getLocked())) {
+            throw new Registrar_Exception(self::MSG_EPP_UNLOCK_FIRST, null, self::EPP_LOCKED_CODE);
+        }
+
         $clientMessage = 'The transfer (auth) code could not be retrieved automatically. Please contact support to receive it.';
 
         try {
@@ -649,9 +688,49 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         throw new Registrar_Exception('Domain deletion is not supported by the Enom reseller API adapter');
     }
 
+    /**
+     * @see https://api.enom.com/docs/contacts Contacts
+     * @see https://api.enom.com/docs/getcontacts GetContacts
+     */
     public function modifyContact(Registrar_Domain $domain): bool
     {
-        throw new Registrar_Exception('Contact updates via Enom API are not implemented in this adapter');
+        $registrant = $domain->getContactRegistrar();
+        if (!$registrant instanceof Registrar_Domain_Contact) {
+            throw new Registrar_Exception('Registrant contact is required to update domain contacts');
+        }
+
+        $this->_assertValidContactPhone($registrant);
+
+        $existing = $this->_fetchContactsFlat($domain);
+        if (
+            $this->_registrantIrtpIdentityChanged($existing, $registrant)
+            && !$this->contactsIrtpOptOut
+            && !$this->contactsIrtpAcknowledged
+        ) {
+            throw new Registrar_Exception(self::MSG_IRTP_ACK_REQUIRED, null, self::IRTP_WARNING_CODE);
+        }
+
+        $roles = [
+            'REGISTRANT' => $domain->getContactRegistrar() ?? $registrant,
+            'ADMIN' => $domain->getContactAdmin() ?? $registrant,
+            'TECH' => $domain->getContactTech() ?? $registrant,
+        ];
+        foreach ($roles as $type => $contact) {
+            if (!$contact instanceof Registrar_Domain_Contact) {
+                continue;
+            }
+            $params = array_merge($this->_domainSldTldParams($domain), $this->_contactsCommandParams($type, $contact));
+            if ($type === 'REGISTRANT' && $this->contactsIrtpOptOut) {
+                $params['IRTPOptOut'] = 'True';
+            }
+            $this->_assertDone($this->_makeRequest('Contacts', $params), 'Contacts');
+        }
+
+        $this->_applyContactsFromEnom($domain, $this->_fetchContactsFlat($domain));
+
+        $this->_log('info', 'Enom contacts updated for ' . $domain->getName());
+
+        return true;
     }
 
     /**
@@ -870,14 +949,108 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         return ['SLD' => $sld, 'TLD' => $tld];
     }
 
+    /**
+     * @see https://api.enom.com/docs/SetRegLock SetRegLock (UnlockRegistrar=0)
+     */
     public function lock(Registrar_Domain $domain): bool
     {
-        throw new Registrar_Exception('Registry lock via Enom API is not implemented in this adapter');
+        $this->_setRegLock($domain, false);
+        if (method_exists($domain, 'setLocked')) {
+            $domain->setLocked(true);
+        }
+        $this->_log('info', 'Enom registrar lock enabled for ' . $domain->getName());
+
+        return true;
     }
 
+    /**
+     * @see https://api.enom.com/docs/SetRegLock SetRegLock (UnlockRegistrar=1)
+     */
     public function unlock(Registrar_Domain $domain): bool
     {
-        throw new Registrar_Exception('Registry unlock via Enom API is not implemented in this adapter');
+        $this->_setRegLock($domain, true);
+        if (method_exists($domain, 'setLocked')) {
+            $domain->setLocked(false);
+        }
+        $this->_log('info', 'Enom registrar lock removed for ' . $domain->getName());
+
+        return true;
+    }
+
+    /**
+     * ICANN registrant verification summary from GetContacts, or null when unknown.
+     *
+     * @see https://api.enom.com/docs/getcontacts GetContacts (RAA_StatusDesc)
+     */
+    public function readRegistrantVerificationStatus(Registrar_Domain $domain): ?string
+    {
+        try {
+            $flat = $this->_fetchContactsFlat($domain);
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom GetContacts for RAA status on ' . $domain->getName() . ': ' . $e->getMessage());
+
+            return null;
+        }
+        $desc = $this->_firstKey($flat, ['RAA_StatusDesc', 'raa_statusdesc']);
+        if ($desc === null || trim((string) $desc) === '') {
+            $status = $this->_firstKey($flat, ['RAA_Status', 'raa_status']);
+            if ($status !== null && trim((string) $status) !== '') {
+                return trim((string) $status);
+            }
+
+            return null;
+        }
+
+        return trim((string) $desc);
+    }
+
+    /**
+     * @see https://api.enom.com/docs/raa_resendnotification RAA_ResendNotification
+     */
+    public function resendRegistrantVerification(Registrar_Domain $domain): bool
+    {
+        $flat = $this->_fetchContactsFlat($domain);
+        $code = $this->_firstKey($flat, ['VerificationCode', 'verificationcode', 'RegistrantVerificationCode']);
+        if ($code === null || trim((string) $code) === '') {
+            throw new Registrar_Exception('No pending registrant verification code was returned for this domain');
+        }
+        $registrant = $domain->getContactRegistrar();
+        if (!$registrant instanceof Registrar_Domain_Contact) {
+            throw new Registrar_Exception('Registrant contact is required to resend verification email');
+        }
+        [$first, $last] = $this->_splitName((string) $registrant->getName());
+        $email = trim((string) $registrant->getEmail());
+        if ($email === '') {
+            throw new Registrar_Exception('Registrant email is required to resend verification email');
+        }
+
+        $this->_assertDone($this->_makeRequest('RAA_ResendNotification', [
+            'DomainName' => $domain->getName(),
+            'VerificationCode' => trim((string) $code),
+            'FirstName' => $first !== '' ? $first : (string) $registrant->getFirstname(),
+            'LastName' => $last !== '' ? $last : (string) $registrant->getLastname(),
+            'EmailAddress' => $email,
+        ]), 'RAA_ResendNotification');
+
+        $this->_log('info', 'Enom RAA verification email resent for ' . $domain->getName());
+
+        return true;
+    }
+
+    /**
+     * Client-area copy for the IRTP warning (English). Theme should show the Arabic catalogue string too.
+     */
+    public static function clientIrtpWarningEn(): string
+    {
+        return self::MSG_IRTP_ACK_REQUIRED;
+    }
+
+    /**
+     * Unlock helper note for the client area (English).
+     */
+    public static function clientUnlockTransferNoteEn(): string
+    {
+        return 'Unlock only when you are transferring this domain to another registrar.';
     }
 
     /**
@@ -951,7 +1124,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
             [
                 'command' => $command,
                 'uid' => $this->config['uid'],
-                'pw' => $this->config['pw'],
+                'pw' => $this->_apiPassword(),
                 'responsetype' => 'text',
             ],
             $params
@@ -2052,6 +2225,221 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /**
      * @return array<string, string>
      */
+    private function _apiPassword(): string
+    {
+        $token = trim((string) ($this->config['api_token'] ?? ''));
+        if ($token !== '') {
+            return $token;
+        }
+
+        return trim((string) ($this->config['pw'] ?? ''));
+    }
+
+    /**
+     * @return array{SLD: string, TLD: string}
+     */
+    private function _domainSldTldParams(Registrar_Domain $domain): array
+    {
+        return [
+            'SLD' => $domain->getSld(),
+            'TLD' => ltrim((string) $domain->getTld(false), '.'),
+            'EndUserIP' => $this->_endUserIp(),
+        ];
+    }
+
+    /**
+     * @see https://api.enom.com/docs/getreglock GetRegLock
+     */
+    private function _readRegLock(Registrar_Domain $domain): ?bool
+    {
+        try {
+            $data = $this->_makeRequest('GetRegLock', $this->_domainSldTldParams($domain));
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom GetRegLock for ' . $domain->getName() . ': ' . $e->getMessage());
+
+            return null;
+        }
+        $lock = $this->_firstKey($data, ['reg-lock', 'Reg-Lock', 'RegLock', 'reglock']);
+        if ($lock === null) {
+            return null;
+        }
+
+        return $this->_isTrue($lock);
+    }
+
+    private function _syncRegLockToDomain(Registrar_Domain $domain): void
+    {
+        $locked = $this->_readRegLock($domain);
+        if ($locked !== null && method_exists($domain, 'setLocked')) {
+            $domain->setLocked($locked);
+        }
+    }
+
+    /**
+     * @see https://api.enom.com/docs/SetRegLock SetRegLock
+     */
+    private function _setRegLock(Registrar_Domain $domain, bool $unlockRegistrar): void
+    {
+        $params = array_merge($this->_domainSldTldParams($domain), [
+            'UnlockRegistrar' => $unlockRegistrar ? '1' : '0',
+        ]);
+        $this->_assertDone($this->_makeRequest('SetRegLock', $params), 'SetRegLock');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function _fetchContactsFlat(Registrar_Domain $domain): array
+    {
+        return $this->_makeRequest('GetContacts', $this->_domainSldTldParams($domain));
+    }
+
+    /**
+     * @param array<string, mixed> $existing GetContacts flat response
+     */
+    private function _registrantIrtpIdentityChanged(array $existing, Registrar_Domain_Contact $next): bool
+    {
+        [$first, $last] = $this->_splitName((string) $next->getName());
+        $nextFirst = trim($first !== '' ? $first : (string) $next->getFirstname());
+        $nextLast = trim($last !== '' ? $last : (string) $next->getLastname());
+        $oldFirst = trim((string) ($this->_firstKey($existing, ['RegistrantFirstName', 'registrantfirstname']) ?? ''));
+        $oldLast = trim((string) ($this->_firstKey($existing, ['RegistrantLastName', 'registrantlastname']) ?? ''));
+        if ($oldFirst !== '' && strcasecmp($oldFirst, $nextFirst) !== 0) {
+            return true;
+        }
+        if ($oldLast !== '' && strcasecmp($oldLast, $nextLast) !== 0) {
+            return true;
+        }
+        $nextOrg = trim((string) $next->getCompany());
+        $oldOrg = trim((string) ($this->_firstKey($existing, ['RegistrantOrganizationName', 'registrantorganizationname']) ?? ''));
+        if ($oldOrg !== '' && strcasecmp($oldOrg, $nextOrg) !== 0) {
+            return true;
+        }
+        $nextEmail = trim((string) $next->getEmail());
+        $oldEmail = trim((string) ($this->_firstKey($existing, ['RegistrantEmailAddress', 'registrantemailaddress']) ?? ''));
+        if ($oldEmail !== '' && strcasecmp($oldEmail, $nextEmail) !== 0) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function _assertValidContactPhone(Registrar_Domain_Contact $contact): void
+    {
+        $formatted = $this->_formatPhone($contact);
+        if ($formatted === '' || preg_match('/^\+[0-9]{1,3}\.[0-9]{4,}$/', $formatted) !== 1) {
+            throw new Registrar_Exception(self::MSG_CONTACT_PHONE_INVALID);
+        }
+        $zip = preg_replace('/\D/', '', (string) $contact->getZip()) ?? '';
+        $ccDigits = preg_replace('/\D/', '', (string) $contact->getTelCc()) ?? '';
+        if ($ccDigits !== '' && $zip !== '' && $zip === $ccDigits) {
+            throw new Registrar_Exception('Postal code must not be the phone country code alone');
+        }
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function _contactsCommandParams(string $contactType, Registrar_Domain_Contact $c): array
+    {
+        $prefix = match ($contactType) {
+            'ADMIN' => 'Admin',
+            'TECH' => 'Tech',
+            default => 'Registrant',
+        };
+        [$first, $last] = $this->_splitName((string) $c->getName());
+        if ($first === '') {
+            $first = trim((string) $c->getFirstname());
+        }
+        if ($last === '') {
+            $last = trim((string) $c->getLastname());
+        }
+
+        $city = $this->_requiredRegistrant($prefix . ' City', $c->getCity());
+        $state = trim((string) $c->getState());
+        if ($state === '') {
+            $state = $city;
+        }
+        $country = strtoupper($this->_requiredRegistrant($prefix . ' Country', $c->getCountry()));
+        $postal = trim((string) $c->getZip());
+        if ($postal === '') {
+            if (!in_array($country, self::NO_POSTAL_CODE_COUNTRIES, true)) {
+                throw new Registrar_Exception($prefix . ' PostalCode is required');
+            }
+            $postal = self::POSTAL_CODE_NONE;
+        }
+
+        $org = trim((string) $c->getCompany());
+        if ($org === '') {
+            $org = trim($first . ' ' . $last);
+        }
+
+        $params = [
+            'ContactType' => $contactType,
+            $prefix . 'FirstName' => $this->_requiredRegistrant($prefix . ' FirstName', $first),
+            $prefix . 'LastName' => $this->_requiredRegistrant($prefix . ' LastName', $last),
+            $prefix . 'OrganizationName' => $org,
+            $prefix . 'EmailAddress' => $this->_requiredRegistrant($prefix . ' EmailAddress', $c->getEmail()),
+            $prefix . 'Address1' => $this->_requiredRegistrant($prefix . ' Address1', $c->getAddress1()),
+            $prefix . 'City' => $city,
+            $prefix . 'StateProvince' => $state,
+            $prefix . 'PostalCode' => $postal,
+            $prefix . 'Country' => $country,
+            $prefix . 'Phone' => $this->_requiredRegistrant($prefix . ' Phone', $this->_formatPhone($c)),
+        ];
+        if (method_exists($c, 'getAddress2')) {
+            $this->_putIfPresent($params, $prefix . 'Address2', $c->getAddress2());
+        }
+
+        return $params;
+    }
+
+    /**
+     * @param array<string, mixed> $flat
+     */
+    private function _applyContactsFromEnom(Registrar_Domain $domain, array $flat): void
+    {
+        $registrant = $this->_contactFromEnomFlat($flat, 'Registrant');
+        if ($registrant !== null) {
+            $domain->setContactRegistrar($registrant);
+            $domain->setContactAdmin($registrant);
+            $domain->setContactTech($registrant);
+            $domain->setContactBilling($registrant);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $flat
+     */
+    private function _contactFromEnomFlat(array $flat, string $prefix): ?Registrar_Domain_Contact
+    {
+        $first = $this->_firstKey($flat, [$prefix . 'FirstName', strtolower($prefix) . 'firstname']);
+        $last = $this->_firstKey($flat, [$prefix . 'LastName', strtolower($prefix) . 'lastname']);
+        if ($first === null && $last === null) {
+            return null;
+        }
+        $contact = new Registrar_Domain_Contact();
+        $contact
+            ->setFirstname(trim((string) ($first ?? '')))
+            ->setLastname(trim((string) ($last ?? '')))
+            ->setName(trim((string) ($first ?? '')) . ' ' . trim((string) ($last ?? '')))
+            ->setEmail((string) ($this->_firstKey($flat, [$prefix . 'EmailAddress', strtolower($prefix) . 'emailaddress']) ?? ''))
+            ->setAddress1((string) ($this->_firstKey($flat, [$prefix . 'Address1', strtolower($prefix) . 'address1']) ?? ''))
+            ->setCity((string) ($this->_firstKey($flat, [$prefix . 'City', strtolower($prefix) . 'city']) ?? ''))
+            ->setState((string) ($this->_firstKey($flat, [$prefix . 'StateProvince', strtolower($prefix) . 'stateprovince']) ?? ''))
+            ->setZip((string) ($this->_firstKey($flat, [$prefix . 'PostalCode', strtolower($prefix) . 'postalcode']) ?? ''))
+            ->setCountry((string) ($this->_firstKey($flat, [$prefix . 'Country', strtolower($prefix) . 'country']) ?? ''));
+        $phone = (string) ($this->_firstKey($flat, [$prefix . 'Phone', strtolower($prefix) . 'phone']) ?? '');
+        if (str_contains($phone, '.')) {
+            [$cc, $num] = explode('.', ltrim($phone, '+'), 2);
+            $contact->setTelCc($cc)->setTel($num);
+        } else {
+            $contact->setTel($phone);
+        }
+
+        return $contact;
+    }
+
     private function _registrantParams(Registrar_Domain_Contact $c): array
     {
         [$first, $last] = $this->_splitName((string) $c->getName());

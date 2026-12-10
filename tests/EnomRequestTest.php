@@ -179,7 +179,7 @@ final class EnomRequestTest extends TestCase
   </services>
 </interface-response>
 XML;
-        $client = new FakeEnomClient([$xml]);
+        $client = new FakeEnomClient(enom_domain_details_bodies($xml));
         $domain = enom_test_domain();
         $domain->setRegistrationTime(1710000000);
         $this->adapter($client)->getDomainDetails($domain);
@@ -262,7 +262,7 @@ XML;
   <ErrCount>0</ErrCount>
 </interface-response>
 XML;
-        $client = new FakeEnomClient([$xml]);
+        $client = new FakeEnomClient(enom_domain_details_bodies($xml));
         $domain = new EnomStatusDomain();
         $domain->setSld('example');
         $domain->setTld('com');
@@ -302,7 +302,7 @@ XML;
             foreach (['UTC', 'Asia/Dubai', 'America/New_York'] as $zone) {
                 date_default_timezone_set($zone);
                 foreach (['11/6/2027', '11/6/2027 7:34:00 PM'] as $raw) {
-                    $client = $this->body(['ErrCount' => '0', 'expiration' => $raw]);
+                    $client = new FakeEnomClient(enom_domain_details_bodies($this->lines(['ErrCount' => '0', 'expiration' => $raw])));
                     $domain = enom_test_domain();
                     $this->adapter($client)->getDomainDetails($domain);
                     $stamp = (int) $domain->getExpirationTime();
