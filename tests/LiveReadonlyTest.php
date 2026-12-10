@@ -21,7 +21,7 @@ final class LiveReadonlyTest extends TestCase
             }
         };
 
-        foreach (['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS', 'GetAuthCode'] as $command) {
+        foreach (['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS', 'SynchAuthInfo'] as $command) {
             try {
                 enom_live_dispatch($command, $spy, null);
                 $this->fail($command . ' must be refused');

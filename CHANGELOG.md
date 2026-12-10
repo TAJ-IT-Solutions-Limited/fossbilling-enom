@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.10
+
+- Live billing test fixes (CL-EXT-0111 / CU-EXT-0117).
+  - Transfer code: use documented [SynchAuthInfo](https://api.enom.com/docs/synchauthinfo) with `EmailEPP=True` and `RunSynchAutoInfo=True`. The code is emailed to the registrant; it is never returned to FOSSBilling or logged.
+  - RAA: map [GetContacts](https://api.enom.com/docs/getcontacts) `RAA_StatusDesc` and `RAA_Status` (`False` → verified, `True` → pending) to readable labels for the admin UI.
+
 ## 1.0.7
 
 - Domain management (CL-EXT-0106 / CU-EXT-0112).

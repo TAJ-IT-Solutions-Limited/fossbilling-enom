@@ -121,6 +121,14 @@ final class DomainManagementTest extends TestCase
         $reply = "ErrCount=0\nRAA_StatusDesc=Pending\nDone=true\n";
         $client = new FakeEnomClient([$reply]);
         $status = $this->adapter($client)->readRegistrantVerificationStatus(enom_test_domain());
-        $this->assertSame('Pending', $status);
+        $this->assertSame(Registrar_Adapter_Enom::RAA_STATUS_PENDING, $status);
+    }
+
+    public function testReadRegistrantVerificationStatusMapsRaaStatusFalseToVerified(): void
+    {
+        $reply = "ErrCount=0\nRAA_Status=False\nDone=true\n";
+        $client = new FakeEnomClient([$reply]);
+        $status = $this->adapter($client)->readRegistrantVerificationStatus(enom_test_domain());
+        $this->assertSame(Registrar_Adapter_Enom::RAA_STATUS_VERIFIED, $status);
     }
 }

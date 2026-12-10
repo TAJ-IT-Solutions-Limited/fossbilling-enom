@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-10-enom-1.0.7-domain-management';
+    public const ADAPTER_BUILD = '2026-12-11-enom-1.0.10-live-fixes';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -75,6 +75,19 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     public const IRTP_WARNING_CODE = 3011;
 
     public const EPP_LOCKED_CODE = 3012;
+
+    public const MSG_EPP_EMAILED = 'The transfer code has been emailed to the domain owner\'s email address.';
+
+    /** Success-style response for APIs when {@see https://api.enom.com/docs/synchauthinfo SynchAuthInfo} emails the code. */
+    public const EPP_EMAILED_CODE = 3013;
+
+    public const RAA_STATUS_VERIFIED = 'Verified';
+
+    public const RAA_STATUS_PENDING = 'Pending verification';
+
+    public const RAA_STATUS_SUSPENDED = 'Suspended';
+
+    public const RAA_STATUS_UNKNOWN = 'Unknown';
 
     /**
      * PE_GetProductPrice product types for one year of a domain.
@@ -633,9 +646,9 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
     /**
      * Retrieve the transfer (auth) code from Enom.
      *
-     * Only the documented GetAuthCode command is used. Enom does not expose the auth
-     * code over the API for every account or TLD. The client sees a support message.
-     * The domain name, the provider error, and the staff hint stay in the log.
+     * Enom documents {@see https://api.enom.com/docs/synchauthinfo SynchAuthInfo} to sync the
+     * auth info at the registry and email it to the registrant. The auth code is never returned
+     * to FOSSBilling or written to logs.
      */
     public function getEpp(Registrar_Domain $domain): string
     {
@@ -647,37 +660,26 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $clientMessage = 'The transfer (auth) code could not be retrieved automatically. Please contact support to receive it.';
 
         try {
-            $data = $this->_makeRequest('GetAuthCode', [
+            $data = $this->_makeRequest('SynchAuthInfo', [
                 'SLD' => $domain->getSld(),
                 'TLD' => ltrim((string) $domain->getTld(false), '.'),
+                'EmailEPP' => 'True',
+                'RunSynchAutoInfo' => 'True',
                 'EndUserIP' => $this->_endUserIp(),
             ]);
+            $this->_assertDone($data, 'SynchAuthInfo');
         } catch (Registrar_Exception $e) {
             $this->_log(
                 'warning',
-                'Enom GetAuthCode failed for ' . $domain->getName() . ': ' . $e->getMessage()
-                . '. Retrieve it in the Enom control panel or send it with SynchAuthInfo.'
+                'Enom SynchAuthInfo failed for ' . $domain->getName() . ': ' . $e->getMessage()
             );
 
             throw new Registrar_Exception($clientMessage, null, 3004);
         }
 
-        $auth = $this->_firstKey($data, ['AuthCode', 'AuthInfo', 'authinfo', 'GetAuthCode']);
-        if (is_string($auth) && trim($auth) !== '') {
-            if (strlen(trim($auth)) >= 4) {
-                $this->sentSecrets[] = trim($auth);
-            }
+        $this->_log('info', 'Enom SynchAuthInfo emailed transfer code to registrant for ' . $domain->getName());
 
-            return trim($auth);
-        }
-
-        $this->_log(
-            'warning',
-            'Enom GetAuthCode returned no auth code for ' . $domain->getName()
-            . '. Retrieve it in the Enom control panel or send it with SynchAuthInfo.'
-        );
-
-        throw new Registrar_Exception($clientMessage, null, 3004);
+        throw new Registrar_Exception(self::MSG_EPP_EMAILED, null, self::EPP_EMAILED_CODE);
     }
 
     /**
@@ -991,17 +993,52 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 
             return null;
         }
-        $desc = $this->_firstKey($flat, ['RAA_StatusDesc', 'raa_statusdesc']);
-        if ($desc === null || trim((string) $desc) === '') {
-            $status = $this->_firstKey($flat, ['RAA_Status', 'raa_status']);
-            if ($status !== null && trim((string) $status) !== '') {
-                return trim((string) $status);
-            }
 
-            return null;
+        return $this->_mapRaaStatusFromGetContacts($flat);
+    }
+
+    /**
+     * @param array<string, mixed> $flat GetContacts key=value reply
+     */
+    private function _mapRaaStatusFromGetContacts(array $flat): string
+    {
+        $desc = trim((string) ($this->_firstKey($flat, ['RAA_StatusDesc', 'raa_statusdesc']) ?? ''));
+        $status = trim((string) ($this->_firstKey($flat, ['RAA_Status', 'raa_status']) ?? ''));
+        $descLower = strtolower($desc);
+        $statusLower = strtolower($status);
+
+        if ($descLower !== '') {
+            if (str_contains($descLower, 'suspend')) {
+                return self::RAA_STATUS_SUSPENDED;
+            }
+            if (str_contains($descLower, 'pending') || str_contains($descLower, 'unverified')) {
+                return self::RAA_STATUS_PENDING;
+            }
+            if (str_contains($descLower, 'verif')) {
+                return self::RAA_STATUS_VERIFIED;
+            }
         }
 
-        return trim((string) $desc);
+        if (in_array($statusLower, ['false', '0', 'no'], true)) {
+            return self::RAA_STATUS_VERIFIED;
+        }
+        if (in_array($statusLower, ['true', '1', 'yes'], true)) {
+            return self::RAA_STATUS_PENDING;
+        }
+        if ($statusLower !== '' && !in_array($statusLower, ['false', 'true'], true)) {
+            if (str_contains($statusLower, 'suspend')) {
+                return self::RAA_STATUS_SUSPENDED;
+            }
+            if (str_contains($statusLower, 'pending')) {
+                return self::RAA_STATUS_PENDING;
+            }
+        }
+
+        if ($desc === '' && $status === '') {
+            return self::RAA_STATUS_UNKNOWN;
+        }
+
+        return self::RAA_STATUS_UNKNOWN;
     }
 
     /**
