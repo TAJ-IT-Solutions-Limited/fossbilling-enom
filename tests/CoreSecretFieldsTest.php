@@ -69,9 +69,11 @@ namespace {
 
             $api = (new \Box\Mod\Servicedomain\Service())->registrarToApiArray($model);
 
-            $this->assertSame(['pw'], $api['secret_fields']);
+            $this->assertSame(['api_token', 'pw'], $api['secret_fields']);
             $this->assertNull($api['config']['pw']);
             $this->assertTrue($api['config']['pw_set']);
+            $this->assertNull($api['config']['api_token'] ?? null);
+            $this->assertFalse($api['config']['api_token_set'] ?? true);
             $this->assertSame('fixture-user', $api['config']['uid']);
             $this->assertStringNotContainsString('fixture-pass', json_encode($api, JSON_THROW_ON_ERROR));
         }
@@ -92,7 +94,9 @@ namespace {
 
         public function testTheTokenFieldIsDeclaredSecretInTheForm(): void
         {
-            $this->assertTrue(Registrar_Adapter_Enom::getConfig()['form']['pw'][1]['secret']);
+            $form = Registrar_Adapter_Enom::getConfig()['form'];
+            $this->assertTrue($form['api_token'][1]['secret']);
+            $this->assertTrue($form['pw'][1]['secret']);
         }
     }
 }

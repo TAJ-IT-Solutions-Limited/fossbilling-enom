@@ -424,13 +424,19 @@ XML;
 
     public function testGetEppReturnsTheAuthCode(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'AuthCode' => '  ABC123  ']);
+        $client = new FakeEnomClient([
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            $this->lines(['ErrCount' => '0', 'AuthCode' => '  ABC123  ']),
+        ]);
         $this->assertSame('ABC123', $this->adapter($client)->getEpp(enom_test_domain()));
     }
 
     public function testGetEppExplainsTheManualAlternativesWhenEnomRefuses(): void
     {
-        $client = $this->body(['ErrCount' => '1', 'Err1' => 'Command not found']);
+        $client = new FakeEnomClient([
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            $this->lines(['ErrCount' => '1', 'Err1' => 'Command not found']),
+        ]);
         $log = new CapturingBoxLog();
         $adapter = $this->adapter($client);
         $adapter->setLog($log);
@@ -444,7 +450,10 @@ XML;
 
     public function testGetEppExplainsTheManualAlternativesWhenNoCodeIsReturned(): void
     {
-        $client = $this->body(['ErrCount' => '0', 'Done' => 'true']);
+        $client = new FakeEnomClient([
+            "ErrCount=0\nreg-lock=0\nDone=true\n",
+            $this->lines(['ErrCount' => '0', 'Done' => 'true']),
+        ]);
         $log = new CapturingBoxLog();
         $adapter = $this->adapter($client);
         $adapter->setLog($log);
