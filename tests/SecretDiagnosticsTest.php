@@ -142,6 +142,18 @@ final class SecretDiagnosticsTest extends TestCase
     {
         $adapter = new ReflectionClass(Registrar_Adapter_Enom::class);
         $allowed = $adapter->getConstant('SNIPPET_COMMANDS');
-        self::assertSame(['GetBalance', 'Check', 'PE_GetRetailPricing', 'PE_GetProductPrice'], $allowed);
+        self::assertSame(
+            [
+                'GetBalance',
+                'Check',
+                'PE_GetRetailPricing',
+                'PE_GetProductPrice',
+                'CertGetCerts',
+                'CertGetCertDetail',
+                'CertGetApproverEmail',
+                'CertParseCSR',
+            ],
+            $allowed
+        );
     }
 }
