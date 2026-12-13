@@ -1,0 +1,8 @@
+ErrCount=0
+Command=CertGetCertDetail
+CertID=149823
+DomainName=simonbalol.com
+CertStatusID=4
+SSLCertificate=-----BEGIN CERTIFICATE-----\nMIICdocSampleIssuedCertOnly\n-----END CERTIFICATE-----
+CACertificate=-----BEGIN CERTIFICATE-----\nMIICdocSampleIntermediateCa\n-----END CERTIFICATE-----
+Done=true

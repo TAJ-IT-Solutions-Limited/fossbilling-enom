@@ -1,0 +1,5 @@
+ErrCount=0
+Command=CertGetApproverEmail
+Success=True
+ApproverEmail=webmaster@simonbalol.com
+Done=true
