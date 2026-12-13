@@ -1,0 +1,6 @@
+ErrCount=0
+Command=CertGetCertDetail
+Success=True
+CertStatusID=2
+DomainName=*.simonbalol.com
+Done=true
