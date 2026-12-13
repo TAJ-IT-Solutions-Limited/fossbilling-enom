@@ -88,6 +88,38 @@ final class SslCertificateTest extends TestCase
         $slot = $adapter->findSslCertificateSlot('Certificate-Comodo-Essential', 8011, 'simonbalol.com');
         $this->assertNotNull($slot);
         $this->assertSame(9011, $slot['cert_id']);
+        $this->assertArrayNotHasKey('DomainNameContains', $client->calls[0][2]['body'] ?? []);
+    }
+
+    public function testFindSslCertificateSlotIgnoresDomainFilterWhenNotConfigured(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-cert-get-certs-unconfigured-sandbox.txt')]);
+        $adapter = $this->adapter($client);
+        $slot = $adapter->findSslCertificateSlot('Certificate-Comodo-Essential', 162948059, 'simonbalol.com');
+        $this->assertNotNull($slot);
+        $this->assertSame(149823, $slot['cert_id']);
+        $this->assertSame(162948059, $slot['order_id']);
+    }
+
+    public function testValidateSslCertificateForLinkUsesCertGetCertDetail(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-cert-get-cert-detail-unconfigured.txt')]);
+        $adapter = $this->adapter($client);
+        $row = $adapter->validateSslCertificateForLink('Certificate-Comodo-Essential', 149823);
+        $this->assertSame(149823, $row['cert_id']);
+        $this->assertSame('CertGetCertDetail', $client->calls[0][2]['body']['command'] ?? null);
+    }
+
+    public function testResolveSandboxPurchaseFixture(): void
+    {
+        $client = new FakeEnomClient([]);
+        $adapter = $this->adapter($client);
+        $parsed = $adapter->resolveSslPurchaseIds(
+            'Certificate-Comodo-Essential',
+            ['ErrCount' => '0', 'CertID' => '149823', 'OrderID' => '162948059', 'Done' => 'true']
+        );
+        $this->assertSame(149823, $parsed['cert_id']);
+        $this->assertSame(162948059, $parsed['order_id']);
     }
 
     public function testTestSslApiCallsCertGetCerts(): void

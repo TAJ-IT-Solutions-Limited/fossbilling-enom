@@ -1,0 +1,12 @@
+ErrCount=0
+Command=CertGetCerts
+TotalRecords=1
+CertID1=149823
+OrderID1=162948059
+DomainName1=Not Configured
+CertStatusID1=1
+OrderDate1=12/13/2026
+ExpirationDate1=12/13/2027
+ProdType1=211
+ProdDesc1=Sectigo Essential
+Done=true
