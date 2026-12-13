@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-11-enom-1.0.10-live-fixes';
+    public const ADAPTER_BUILD = '2026-12-13-enom-1.0.12-ssl-csr-approver';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -29,7 +29,16 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      *
      * @var list<string>
      */
-    private const SNIPPET_COMMANDS = ['GetBalance', 'Check', 'PE_GetRetailPricing', 'PE_GetProductPrice'];
+    private const SNIPPET_COMMANDS = [
+        'GetBalance',
+        'Check',
+        'PE_GetRetailPricing',
+        'PE_GetProductPrice',
+        'CertGetCerts',
+        'CertGetCertDetail',
+        'CertGetApproverEmail',
+        'CertParseCSR',
+    ];
 
     /** RRPCode values that mean a write was accepted: 200 done, 1300 queued. */
     private const WRITE_OK_CODES = ['200', '1300'];
@@ -835,6 +844,617 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         }
 
         return false;
+    }
+
+    /**
+     * Enom PurchaseServices `Service` values for Sectigo (Comodo) SSL sold in Tajhost catalog.
+     *
+     * @see https://api.enom.com/docs/purchaseservices
+     * @see https://api.enom.com/docs/pe_getproductprice SSL ProductType column
+     *
+     * @var array<string, int>
+     */
+    public const SSL_SERVICE_TO_PRODUCT_TYPE = [
+        'Certificate-Comodo-Essential' => 211,
+        'Certificate-Comodo-Instant' => 212,
+        'Certificate-Comodo-Essential-Wildcard' => 214,
+        'Certificate-Comodo-EV' => 221,
+    ];
+
+    /**
+     * Wholesale cost for one year of an SSL SKU (PE_GetProductPrice).
+     *
+     * @see https://api.enom.com/docs/pe_getproductprice
+     */
+    public function getSslProductCost(string $serviceSku): ?string
+    {
+        $productType = self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku] ?? null;
+        if ($productType === null) {
+            throw new Registrar_Exception('Unknown Enom SSL product');
+        }
+        $data = $this->_makeRequest('PE_GetProductPrice', [
+            'ProductType' => (string) $productType,
+            'Years' => '1',
+        ]);
+        $price = $this->_firstKey($data, ['price', 'Price']);
+        if ($price === null) {
+            $price = $this->_deepKey($data, ['price', 'Price']);
+        }
+
+        return $price === null || trim((string) $price) === '' ? null : trim((string) $price);
+    }
+
+    /**
+     * @see https://api.enom.com/docs/purchaseservices
+     *
+     * @return array{cert_id: int, order_id: int}
+     */
+    public function purchaseSslCertificate(string $serviceSku, int $numYears = 1): array
+    {
+        if (!isset(self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku])) {
+            throw new Registrar_Exception('Unknown Enom SSL product');
+        }
+        $years = max(1, min(2, $numYears));
+        $data = $this->_makeRequest('PurchaseServices', [
+            'Service' => $serviceSku,
+            'NumYears' => $years,
+        ]);
+        $this->_assertDone($data, 'PurchaseServices');
+
+        return $this->resolveSslPurchaseIds($serviceSku, $data);
+    }
+
+    /**
+     * Extract cert/order ids from a PurchaseServices reply, with CertGetCerts fallback.
+     *
+     * @param array<string, mixed> $purchaseResponse
+     *
+     * @return array{cert_id: int, order_id: int}
+     */
+    public function resolveSslPurchaseIds(string $serviceSku, array $purchaseResponse): array
+    {
+        $orderId = (int) trim((string) ($this->_scalarEnomKey($purchaseResponse, ['OrderID', 'orderid']) ?? '0'));
+        $certId = (int) trim((string) ($this->_scalarEnomKey($purchaseResponse, ['CertID', 'CertificateID', 'certid']) ?? '0'));
+        if ($certId <= 0) {
+            $slot = $this->findSslCertificateSlot(
+                $serviceSku,
+                $orderId > 0 ? $orderId : null,
+                null,
+            );
+            if ($slot !== null) {
+                $certId = $slot['cert_id'];
+                if ($orderId <= 0) {
+                    $orderId = $slot['order_id'];
+                }
+            }
+        }
+        if ($certId <= 0) {
+            $this->_logSslResponseFailure('PurchaseServices', $purchaseResponse);
+
+            throw new Registrar_Exception('Enom did not return a certificate ID for this SSL purchase');
+        }
+
+        return ['cert_id' => $certId, 'order_id' => $orderId];
+    }
+
+    /**
+     * Certificates awaiting configuration for one SSL SKU (no domain filter — unconfigured slots have no domain).
+     *
+     * @return list<array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}>
+     */
+    public function listAwaitingConfigurationSslCertificates(string $serviceSku): array
+    {
+        if (!isset(self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku])) {
+            return [];
+        }
+        $productType = (string) self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku];
+        $filters = [
+            'ProdType' => $productType,
+            'CertStatusID' => 1,
+            'PagingPageSize' => 50,
+            'SortBy' => 'CertID',
+            'SortByDirection' => 'Desc',
+        ];
+        try {
+            $data = $this->certGetCerts($filters);
+        } catch (Registrar_Exception $e) {
+            $this->_log('warning', 'Enom CertGetCerts list awaiting failed: ' . $e->getMessage());
+
+            return [];
+        }
+        $rows = $this->summarizeSslCertificates($data);
+        $this->_logSslCertLookup('listAwaitingConfiguration', $filters, $rows);
+
+        return $rows;
+    }
+
+    /**
+     * Find an unconfigured certificate slot at Enom (idempotent retry / recovery).
+     *
+     * @return array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}|null
+     */
+    public function findSslCertificateSlot(string $serviceSku, ?int $enomOrderId = null, ?string $domainName = null): ?array
+    {
+        $rows = $this->listAwaitingConfigurationSslCertificates($serviceSku);
+        if ($rows === []) {
+            $this->_logSslCertLookup('findSslCertificateSlot-empty', ['serviceSku' => $serviceSku], []);
+
+            return null;
+        }
+        $domainNeedle = $domainName !== null ? strtolower(trim($domainName)) : '';
+
+        if ($enomOrderId !== null && $enomOrderId > 0) {
+            foreach ($rows as $row) {
+                if ($row['order_id'] === $enomOrderId) {
+                    return $row;
+                }
+            }
+        }
+        foreach ($rows as $row) {
+            if ($domainNeedle !== '' && $this->sslDomainIsConfigured($row['domain_name'])
+                && strtolower($row['domain_name']) !== $domainNeedle) {
+                continue;
+            }
+
+            return $row;
+        }
+        $this->_logSslCertLookup(
+            'findSslCertificateSlot-miss',
+            ['serviceSku' => $serviceSku, 'enomOrderId' => $enomOrderId, 'domain' => $domainName],
+            $rows
+        );
+
+        return null;
+    }
+
+    /**
+     * Validate a cert id for manual admin link (read-only CertGetCertDetail).
+     *
+     * @return array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}
+     */
+    public function validateSslCertificateForLink(string $serviceSku, int $certId): array
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('Certificate ID is required');
+        }
+        $detail = $this->certGetCertDetail($certId);
+        $row = $this->_sslRowFromEnomPayload($detail);
+        $row['cert_id'] = $certId;
+        $expectedType = self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku] ?? null;
+        if ($expectedType !== null && $row['prod_type'] > 0 && $row['prod_type'] !== $expectedType) {
+            throw new Registrar_Exception('Certificate product type does not match this SSL product');
+        }
+        if ($row['cert_status_id'] > 0 && $row['cert_status_id'] !== 1) {
+            throw new Registrar_Exception('Certificate is not awaiting configuration at Enom');
+        }
+
+        return $row;
+    }
+
+    public function sslDomainIsConfigured(string $domainName): bool
+    {
+        $d = strtolower(trim($domainName));
+
+        return $d !== '' && $d !== 'not configured' && $d !== 'n/a' && $d !== 'none';
+    }
+
+    public function parseEnomUsDate(string $value): ?int
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+        $ts = strtotime($value);
+        if ($ts !== false) {
+            return $ts;
+        }
+        $dt = \DateTime::createFromFormat('m/d/Y', $value);
+        if ($dt instanceof \DateTimeInterface) {
+            return $dt->getTimestamp();
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return list<array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}>
+     */
+    public function summarizeSslCertificates(array $data): array
+    {
+        $rows = [];
+        $this->_collectSslCertificateRows($data, $rows);
+        $indexed = $this->_indexedSslCertificateRows($data);
+        foreach ($indexed as $row) {
+            if ($row['cert_id'] > 0) {
+                $rows[] = $this->_normalizeSslCertRow($row);
+            }
+        }
+        if ($rows === []) {
+            return [];
+        }
+        $seen = [];
+        $out = [];
+        foreach ($rows as $row) {
+            $row = $this->_normalizeSslCertRow($row);
+            $id = $row['cert_id'];
+            if (isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $out[] = $row;
+        }
+        usort($out, static fn (array $a, array $b): int => $b['cert_id'] <=> $a['cert_id']);
+
+        return $out;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-get-certs
+     *
+     * @param array<string, scalar|null> $filters
+     *
+     * @return array<string, mixed>
+     */
+    public function certGetCerts(array $filters = []): array
+    {
+        $params = ['PagingPageSize' => 25, 'StartPosition' => 1];
+        foreach ($filters as $key => $value) {
+            if ($value !== null && $value !== '') {
+                $params[$key] = $value;
+            }
+        }
+
+        return $this->_makeRequest('CertGetCerts', $params);
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-get-cert-detail
+     *
+     * @return array<string, mixed>
+     */
+    public function certGetCertDetail(int $certId): array
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('Certificate ID is required');
+        }
+        $data = $this->_makeRequest('CertGetCertDetail', ['CertID' => (string) $certId]);
+        $this->_assertDone($data, 'CertGetCertDetail');
+
+        return $data;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-parse-csr
+     *
+     * @return array<string, mixed>
+     */
+    public function certParseCsr(string $csr, int $certId = 0): array
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('CertID is required');
+        }
+        $csr = $this->_normalizeSslCsr($csr);
+        if ($csr === '') {
+            throw new Registrar_Exception('CSR is required');
+        }
+        $data = $this->_makeRequest('CertParseCSR', [
+            'CertID' => (string) $certId,
+            'CSR' => $csr,
+        ]);
+        $this->_assertDone($data, 'CertParseCSR');
+
+        return $this->_summarizeCertParseCsr($data);
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-get-approver-email
+     *
+     * @return list<string>
+     */
+    public function certGetApproverEmails(int $certId, string $domainName): array
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('CertID is required');
+        }
+        $domainName = strtolower(trim($domainName));
+        if ($domainName === '') {
+            throw new Registrar_Exception('Domain name is required');
+        }
+        $data = $this->_makeRequest('CertGetApproverEmail', [
+            'CertID' => (string) $certId,
+            'Domain' => $domainName,
+        ]);
+        $this->_assertDone($data, 'CertGetApproverEmail');
+
+        return $this->_collectApproverEmails($data);
+    }
+
+    /**
+     * Admin/Tech/Billing contacts for CertConfigureCert (Comodo / Sectigo DV).
+     *
+     * @return array<string, string>
+     */
+    public function sslContactParamsForConfigure(object $client): array
+    {
+        $profile = [
+            'first_name' => $this->_clientField($client, ['firstname', 'first_name']),
+            'last_name' => $this->_clientField($client, ['lastname', 'last_name']),
+            'email' => $this->_clientField($client, ['email']),
+            'company' => $this->_clientField($client, ['company']),
+            'address1' => $this->_clientField($client, ['address_1', 'address1']),
+            'address2' => $this->_clientField($client, ['address_2', 'address2']),
+            'city' => $this->_clientField($client, ['city']),
+            'state' => $this->_clientField($client, ['state']),
+            'country' => strtoupper($this->_clientField($client, ['country'])),
+            'postcode' => $this->_clientField($client, ['postcode', 'zip']),
+            'phone' => $this->_clientField($client, ['phone']),
+        ];
+        foreach (['first_name', 'last_name', 'email', 'address1', 'city', 'country'] as $required) {
+            if ($profile[$required] === '') {
+                throw new Registrar_Exception('Client profile is incomplete for SSL configuration (' . $required . ')');
+            }
+        }
+        if ($profile['company'] === '') {
+            $profile['company'] = trim($profile['first_name'] . ' ' . $profile['last_name']);
+        }
+        if ($profile['state'] === '') {
+            $profile['state'] = $profile['city'];
+        }
+        if ($profile['postcode'] === '') {
+            $profile['postcode'] = '00000';
+        }
+        if ($profile['address2'] === '') {
+            $profile['address2'] = $profile['address1'];
+        }
+        $phone = $this->_formatSslPhone($profile['phone'], $profile['country']);
+        $provinceChoice = in_array($profile['country'], ['CA'], true) ? 'P' : 'S';
+        $out = [];
+        foreach (['Admin', 'Tech', 'Billing'] as $role) {
+            $out[$role . 'FName'] = $profile['first_name'];
+            $out[$role . 'LName'] = $profile['last_name'];
+            $out[$role . 'OrgName'] = $profile['company'];
+            $out[$role . 'JobTitle'] = 'Administrator';
+            $out[$role . 'Address1'] = $profile['address1'];
+            $out[$role . 'Address2'] = $profile['address2'];
+            $out[$role . 'City'] = $profile['city'];
+            $out[$role . 'State'] = $profile['state'];
+            $out[$role . 'Province'] = $profile['state'];
+            $out[$role . 'StateProvinceChoice'] = $provinceChoice;
+            $out[$role . 'PostalCode'] = $profile['postcode'];
+            $out[$role . 'Country'] = $profile['country'];
+            $out[$role . 'Phone'] = $phone;
+            $out[$role . 'PhoneExt'] = '';
+            $out[$role . 'Fax'] = $phone;
+            $out[$role . 'EmailAddress'] = $profile['email'];
+        }
+
+        return $out;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-configure-cert
+     *
+     * @param array<string, scalar|null> $params CertID, CSR, WebServerType, contact fields per Enom
+     */
+    public function certConfigureCert(array $params): bool
+    {
+        if (empty($params['CertID']) || empty($params['CSR'])) {
+            throw new Registrar_Exception('CertID and CSR are required');
+        }
+        $params['CSR'] = $this->_normalizeSslCsr((string) $params['CSR']);
+        $data = $this->_makeRequest('CertConfigureCert', $params);
+        $this->_assertDone($data, 'CertConfigureCert');
+
+        return true;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-purchase-cert
+     */
+    public function certPurchaseCert(int $certId, string $approverEmail): bool
+    {
+        if ($certId <= 0 || trim($approverEmail) === '') {
+            throw new Registrar_Exception('CertID and approver email are required');
+        }
+        $data = $this->_makeRequest('CertPurchaseCert', [
+            'CertID' => (string) $certId,
+            'ApproverEmail' => trim($approverEmail),
+        ]);
+        $this->_assertDone($data, 'CertPurchaseCert');
+
+        return true;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-resend-approver-email
+     */
+    public function certResendApproverEmail(int $certId): bool
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('Certificate ID is required');
+        }
+        $data = $this->_makeRequest('CertResendApproverEmail', ['CertID' => (string) $certId]);
+        $this->_assertDone($data, 'CertResendApproverEmail');
+
+        return true;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-reissue-cert
+     */
+    public function certReissueCert(int $certId, string $csr): bool
+    {
+        if ($certId <= 0 || trim($csr) === '') {
+            throw new Registrar_Exception('CertID and CSR are required');
+        }
+        $data = $this->_makeRequest('CertReissueCert', [
+            'CertID' => (string) $certId,
+            'CSR' => $this->_normalizeSslCsr($csr),
+        ]);
+        $this->_assertDone($data, 'CertReissueCert');
+
+        return true;
+    }
+
+    /**
+     * @see https://api.enom.com/docs/cert-modify-order
+     */
+    public function certModifyOrder(int $certId, array $params): bool
+    {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('Certificate ID is required');
+        }
+        $params['CertID'] = (string) $certId;
+        $data = $this->_makeRequest('CertModifyOrder', $params);
+        $this->_assertDone($data, 'CertModifyOrder');
+
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return array<string, mixed>
+     */
+    private function _summarizeCertParseCsr(array $data): array
+    {
+        $domain = $this->_firstKey($data, ['DomainName', 'CommonName', 'domainname', 'commonname']);
+        if ($domain !== null && $domain !== '') {
+            $data['DomainName'] = $domain;
+            $data['CommonName'] = $domain;
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return list<string>
+     */
+    private function _collectApproverEmails(array $data): array
+    {
+        $emails = [];
+        foreach ($data as $key => $value) {
+            if (!is_string($key) || !is_scalar($value)) {
+                continue;
+            }
+            if (preg_match('/^ApproverEmail\d*$/i', $key) === 1 && filter_var((string) $value, FILTER_VALIDATE_EMAIL)) {
+                $emails[] = (string) $value;
+            }
+        }
+        if ($emails === [] && isset($data['ApproverEmail']) && filter_var((string) $data['ApproverEmail'], FILTER_VALIDATE_EMAIL)) {
+            $emails[] = (string) $data['ApproverEmail'];
+        }
+
+        return array_values(array_unique($emails));
+    }
+
+    private function _normalizeSslCsr(string $csr): string
+    {
+        $csr = trim($csr);
+        if ($csr === '') {
+            return '';
+        }
+        if (str_contains($csr, '\\n') && !str_contains($csr, "\n")) {
+            $csr = str_replace('\\n', "\n", $csr);
+        }
+        $csr = str_replace(["\r\n", "\r"], "\n", $csr);
+
+        return trim($csr);
+    }
+
+    /**
+     * @param list<string> $names
+     */
+    private function _clientField(object $client, array $names): string
+    {
+        foreach ($names as $name) {
+            if (isset($client->$name) && is_scalar($client->$name)) {
+                return trim((string) $client->$name);
+            }
+        }
+        foreach ($names as $name) {
+            $getter = 'get' . str_replace(' ', '', ucwords(str_replace('_', ' ', $name)));
+            if (method_exists($client, $getter)) {
+                $value = $client->$getter();
+                if (is_scalar($value)) {
+                    return trim((string) $value);
+                }
+            }
+        }
+
+        return '';
+    }
+
+    private function _formatSslPhone(string $phone, string $country): string
+    {
+        $phone = trim($phone);
+        if (preg_match('/^\+\d+\.[0-9]+$/', $phone) === 1) {
+            return $phone;
+        }
+        $digits = preg_replace('/\D/', '', $phone) ?? '';
+        $cc = match (strtoupper($country)) {
+            'AE' => '971',
+            'GB', 'UK' => '44',
+            'US' => '1',
+            default => '971',
+        };
+        if (str_starts_with($digits, $cc)) {
+            $local = substr($digits, strlen($cc));
+        } else {
+            $local = ltrim($digits, '0');
+        }
+
+        return '+' . $cc . '.' . $local;
+    }
+
+    /**
+     * Renew an SSL certificate at Enom (after FOSSBilling renewal invoice is paid).
+     *
+     * @see https://api.enom.com/docs/renew-services
+     */
+    public function renewSslCertificate(string $serviceSku, int $certId, int $numYears = 1): bool
+    {
+        if ($certId <= 0 || !isset(self::SSL_SERVICE_TO_PRODUCT_TYPE[$serviceSku])) {
+            throw new Registrar_Exception('CertID and a known SSL product are required');
+        }
+        $data = $this->_makeRequest('RenewServices', [
+            'Service' => $serviceSku,
+            'CertID' => (string) $certId,
+            'NumYears' => max(1, min(2, $numYears)),
+        ]);
+        $this->_assertDone($data, 'RenewServices');
+
+        return true;
+    }
+
+    /**
+     * Read-only SSL reachability check (lists certs, does not purchase).
+     *
+     * @see https://api.enom.com/docs/cert-get-certs
+     *
+     * @return array<string, mixed>
+     */
+    public function testSslApi(): array
+    {
+        $out = [
+            'ok' => false,
+            'command' => 'CertGetCerts',
+        ];
+        try {
+            $data = $this->certGetCerts(['PagingPageSize' => 1, 'CertStatusID' => 0]);
+            $out['ok'] = true;
+            $out['total_records'] = $this->_firstKey($data, ['TotalRecords', 'totalrecords']);
+
+            return $out;
+        } catch (Registrar_Exception $e) {
+            $out['error'] = $e->getMessage();
+
+            return $out;
+        }
     }
 
     /**
@@ -2806,6 +3426,230 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         }
 
         return null;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function _scalarEnomKey(array $data, array $keys): ?string
+    {
+        $found = $this->_deepKey($data, $keys);
+        if ($found !== null) {
+            return $found;
+        }
+        $lower = array_map('strtolower', $keys);
+        foreach ($data as $k => $v) {
+            if (!is_string($k) || !in_array(strtolower($k), $lower, true)) {
+                continue;
+            }
+            if (is_bool($v)) {
+                return $v ? 'true' : 'false';
+            }
+            if (is_string($v) || is_numeric($v)) {
+                return (string) $v;
+            }
+        }
+        foreach ($keys as $base) {
+            if ($base === '') {
+                continue;
+            }
+            foreach ($data as $k => $v) {
+                if (!is_scalar($v) || !is_string($k)) {
+                    continue;
+                }
+                if (preg_match('/^' . preg_quote($base, '/') . '\d*$/i', $k) === 1) {
+                    return (string) $v;
+                }
+            }
+        }
+        foreach ($data as $v) {
+            if (is_array($v)) {
+                $found = $this->_scalarEnomKey($v, $keys);
+                if ($found !== null) {
+                    return $found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param list<array<string, mixed>> $rows
+     */
+    private function _collectSslCertificateRows(array $data, array &$rows): void
+    {
+        $row = $this->_sslRowFromEnomPayload($data);
+        if ($row['cert_id'] > 0) {
+            $rows[] = $row;
+        }
+        foreach ($data as $value) {
+            if (is_array($value)) {
+                $this->_collectSslCertificateRows($value, $rows);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function _indexedSslCertificateRows(array $data): array
+    {
+        $buckets = [];
+        $stringFields = ['domain_name', 'order_date', 'expiration_date', 'prod_desc'];
+        $patterns = [
+            'cert_id' => '/^CertID(\d*)$/i',
+            'order_id' => '/^OrderID(\d*)$/i',
+            'domain_name' => '/^DomainName(\d*)$/i',
+            'cert_status_id' => '/^CertStatusID(\d*)$/i',
+            'order_date' => '/^OrderDate(\d*)$/i',
+            'expiration_date' => '/^ExpirationDate(\d*)$/i',
+            'prod_type' => '/^ProdType(\d*)$/i',
+            'prod_desc' => '/^ProdDesc(\d*)$/i',
+        ];
+        foreach ($data as $key => $value) {
+            if (!is_scalar($value)) {
+                continue;
+            }
+            $keyStr = (string) $key;
+            foreach ($patterns as $field => $pattern) {
+                if (preg_match($pattern, $keyStr, $m) !== 1) {
+                    continue;
+                }
+                $idx = $m[1] === '' ? '0' : $m[1];
+                if (!isset($buckets[$idx])) {
+                    $buckets[$idx] = $this->_emptySslCertRow();
+                }
+                if (in_array($field, $stringFields, true)) {
+                    $buckets[$idx][$field] = trim((string) $value);
+                } else {
+                    $buckets[$idx][$field] = (int) trim((string) $value);
+                }
+            }
+        }
+
+        return array_values($buckets);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}
+     */
+    private function _sslRowFromEnomPayload(array $data): array
+    {
+        $certRaw = $this->_scalarEnomKey($data, ['CertID']);
+        $certId = $certRaw !== null ? (int) trim($certRaw) : 0;
+        $orderRaw = $this->_scalarEnomKey($data, ['OrderID']);
+        $statusRaw = $this->_scalarEnomKey($data, ['CertStatusID']);
+        $domainRaw = $this->_scalarEnomKey($data, ['DomainName']);
+        $orderDate = $this->_scalarEnomKey($data, ['OrderDate']) ?? '';
+        $expiration = $this->_scalarEnomKey($data, ['ExpirationDate']) ?? '';
+        $prodType = $this->_scalarEnomKey($data, ['ProdType']);
+        $prodDesc = $this->_scalarEnomKey($data, ['ProdDesc']) ?? '';
+
+        return $this->_normalizeSslCertRow([
+            'cert_id' => $certId,
+            'order_id' => $orderRaw !== null ? (int) trim($orderRaw) : 0,
+            'domain_name' => $domainRaw !== null ? trim($domainRaw) : '',
+            'cert_status_id' => $statusRaw !== null ? (int) trim($statusRaw) : 0,
+            'order_date' => trim($orderDate),
+            'expiration_date' => trim($expiration),
+            'prod_type' => $prodType !== null ? (int) trim($prodType) : 0,
+            'prod_desc' => trim($prodDesc),
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @return array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}
+     */
+    private function _normalizeSslCertRow(array $row): array
+    {
+        $base = $this->_emptySslCertRow();
+
+        return array_merge($base, [
+            'cert_id' => (int) ($row['cert_id'] ?? 0),
+            'order_id' => (int) ($row['order_id'] ?? 0),
+            'domain_name' => trim((string) ($row['domain_name'] ?? '')),
+            'cert_status_id' => (int) ($row['cert_status_id'] ?? 0),
+            'order_date' => trim((string) ($row['order_date'] ?? '')),
+            'expiration_date' => trim((string) ($row['expiration_date'] ?? '')),
+            'prod_type' => (int) ($row['prod_type'] ?? 0),
+            'prod_desc' => trim((string) ($row['prod_desc'] ?? '')),
+        ]);
+    }
+
+    /**
+     * @return array{cert_id: int, order_id: int, domain_name: string, cert_status_id: int, order_date: string, expiration_date: string, prod_type: int, prod_desc: string}
+     */
+    private function _emptySslCertRow(): array
+    {
+        return [
+            'cert_id' => 0,
+            'order_id' => 0,
+            'domain_name' => '',
+            'cert_status_id' => 0,
+            'order_date' => '',
+            'expiration_date' => '',
+            'prod_type' => 0,
+            'prod_desc' => '',
+        ];
+    }
+
+    /**
+     * @param array<string, scalar|null> $filters
+     * @param list<array<string, mixed>> $rows
+     */
+    private function _logSslCertLookup(string $context, array $filters, array $rows): void
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            if (!empty($row['cert_id'])) {
+                $ids[] = (string) $row['cert_id'];
+            }
+        }
+        $msg = 'Enom SSL CertGetCerts ' . $context
+            . ' filters=' . json_encode($filters)
+            . ' count=' . count($rows)
+            . ' cert_ids=' . implode(',', array_slice($ids, 0, 25));
+        $this->_log(count($rows) === 0 ? 'warning' : 'info', $msg);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function _logSslResponseFailure(string $command, array $data): void
+    {
+        $parts = ['Enom SSL API failure command=' . $command];
+        $errCount = $this->_scalarEnomKey($data, ['ErrCount', 'ErrorCount']);
+        if ($errCount !== null) {
+            $parts[] = 'ErrCount=' . $errCount;
+        }
+        for ($i = 1; $i <= 5; ++$i) {
+            $err = $this->_scalarEnomKey($data, ['Err' . $i]);
+            if ($err !== null) {
+                $parts[] = 'Err' . $i . '=' . $err;
+            }
+        }
+        $responseNo = $this->_scalarEnomKey($data, ['ResponseNumber', 'RRPCode']);
+        if ($responseNo !== null) {
+            $parts[] = 'ResponseNumber=' . $responseNo;
+        }
+        $keys = array_keys($data);
+        sort($keys, SORT_STRING);
+        $parts[] = 'keys=' . implode(',', array_slice($keys, 0, 48));
+        foreach (['CertID', 'OrderID', 'CertStatusID', 'TotalRecords', 'Done'] as $hint) {
+            $val = $this->_scalarEnomKey($data, [$hint]);
+            if ($val !== null) {
+                $parts[] = $hint . '=' . $val;
+            }
+        }
+        $this->_log('err', implode(' ', $parts));
     }
 
     private function _firstKey(array $data, array $keys): ?string

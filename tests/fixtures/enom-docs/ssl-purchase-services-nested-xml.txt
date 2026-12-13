@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<interface-response>
+  <PurchaseServices>
+    <CertID>9010</CertID>
+    <OrderID>8010</OrderID>
+  </PurchaseServices>
+  <ErrCount>0</ErrCount>
+  <Command>PURCHASESERVICES</Command>
+  <Done>true</Done>
+</interface-response>

@@ -1,0 +1,3 @@
+ErrCount=1
+Err1=Insufficient funds
+Done=true

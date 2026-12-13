@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.12
+
+- SSL wizard: `CertConfigureCert` before approver list; CSR approver parameters (`CertID`, contact fields); `sslContactParamsForConfigure()`; recovery without domain filter on [CertGetCerts](https://api.enom.com/docs/cert-get-certs).
+- Adapter build: `2026-12-13-enom-1.0.12-ssl-csr-approver` (domain management + SSL through CU-EXT-0137).
+
+## 1.0.11
+
+- SSL certificate API (CL-EXT-0115 / CU-EXT-0121) for `Serviceenomssl` on Tajhost billing.
+  - Purchase and renew via [PurchaseServices](https://api.enom.com/docs/purchaseservices) / [RenewServices](https://api.enom.com/docs/renew-services) with Sectigo (Comodo) SKUs.
+  - Lifecycle: [CertGetCerts](https://api.enom.com/docs/cert-get-certs), [CertGetCertDetail](https://api.enom.com/docs/cert-get-cert-detail), [CertParseCSR](https://api.enom.com/docs/cert-parse-csr), [CertGetApproverEmail](https://api.enom.com/docs/cert-get-approver-email), [CertConfigureCert](https://api.enom.com/docs/cert-configure-cert), [CertPurchaseCert](https://api.enom.com/docs/cert-purchase-cert), [CertResendApproverEmail](https://api.enom.com/docs/cert-resend-approver-email), [CertReissueCert](https://api.enom.com/docs/cert-reissue-cert), [CertModifyOrder](https://api.enom.com/docs/cert-modify-order).
+  - Wholesale cost via [PE_GetProductPrice](https://api.enom.com/docs/pe_getproductprice) product types 211/212/214/221.
+  - Read-only `testSslApi()` for Enom Tools connection checks.
+- Mocked tests in `tests/SslCertificateTest.php`.
+
 ## 1.0.10
 
 - Live billing test fixes (CL-EXT-0111 / CU-EXT-0117).

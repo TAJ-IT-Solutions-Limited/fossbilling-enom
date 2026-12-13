@@ -1,0 +1,6 @@
+ErrCount=0
+Command=CertParseCSR
+Success=True
+DomainName=www.example.com
+Organization=Example Org
+Done=true
