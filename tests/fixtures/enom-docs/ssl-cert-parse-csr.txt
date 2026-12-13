@@ -1,0 +1,4 @@
+ErrCount=0
+Command=CertParseCSR
+CommonName=www.example.com
+Done=true

@@ -1,0 +1,5 @@
+ErrCount=0
+Command=PE_GETPRODUCTPRICE
+price=9.50
+productenabled=True
+Done=true

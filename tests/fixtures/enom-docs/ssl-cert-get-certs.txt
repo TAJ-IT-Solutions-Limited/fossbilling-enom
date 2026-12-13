@@ -1,0 +1,4 @@
+ErrCount=0
+Command=CertGetCerts
+TotalRecords=0
+Done=true
