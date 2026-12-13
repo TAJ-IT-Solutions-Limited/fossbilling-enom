@@ -1,0 +1,8 @@
+ErrCount=0
+Command=CertGetCerts
+TotalRecords=1
+CertID1=9011
+OrderID1=8011
+DomainName1=simonbalol.com
+CertStatusID1=1
+Done=true

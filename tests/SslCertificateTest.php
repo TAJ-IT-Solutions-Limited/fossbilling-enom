@@ -53,6 +53,43 @@ final class SslCertificateTest extends TestCase
         $adapter->purchaseSslCertificate('Certificate-Comodo-Essential');
     }
 
+    public function testPurchaseSslReadsCertIdFromNestedXml(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-purchase-services-nested-xml.txt')]);
+        $adapter = $this->adapter($client);
+        $out = $adapter->purchaseSslCertificate('Certificate-Comodo-Essential', 1);
+        $this->assertSame(9010, $out['cert_id']);
+        $this->assertSame(8010, $out['order_id']);
+    }
+
+    public function testPurchaseSslFallsBackToCertGetCertsWhenCertIdMissing(): void
+    {
+        $client = new FakeEnomClient([
+            $this->fixture('ssl-purchase-order-only.txt'),
+            $this->fixture('ssl-cert-get-certs-awaiting.txt'),
+        ]);
+        $adapter = $this->adapter($client);
+        $out = $adapter->purchaseSslCertificate('Certificate-Comodo-Essential', 1);
+        $this->assertSame(9011, $out['cert_id']);
+        $this->assertSame(8011, $out['order_id']);
+        $purchaseCalls = 0;
+        foreach ($client->calls as $call) {
+            if (($call[2]['body']['command'] ?? '') === 'PurchaseServices') {
+                ++$purchaseCalls;
+            }
+        }
+        $this->assertSame(1, $purchaseCalls, 'retry must not call PurchaseServices twice when CertGetCerts resolves the slot');
+    }
+
+    public function testFindSslCertificateSlotMatchesOrderId(): void
+    {
+        $client = new FakeEnomClient([$this->fixture('ssl-cert-get-certs-awaiting.txt')]);
+        $adapter = $this->adapter($client);
+        $slot = $adapter->findSslCertificateSlot('Certificate-Comodo-Essential', 8011, 'simonbalol.com');
+        $this->assertNotNull($slot);
+        $this->assertSame(9011, $slot['cert_id']);
+    }
+
     public function testTestSslApiCallsCertGetCerts(): void
     {
         $client = new FakeEnomClient([$this->fixture('ssl-cert-get-certs.txt')]);
