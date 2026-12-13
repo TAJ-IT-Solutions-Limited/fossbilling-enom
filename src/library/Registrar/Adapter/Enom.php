@@ -18,7 +18,7 @@ declare(strict_types=1);
  */
 class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
 {
-    public const ADAPTER_BUILD = '2026-12-13-enom-1.0.11-ssl-recover';
+    public const ADAPTER_BUILD = '2026-12-13-enom-1.0.12-ssl-csr-approver';
 
     /** @var list<string> */
     private const WRITE_COMMANDS = ['Purchase', 'Extend', 'TP_CreateOrder', 'ModifyNS'];
@@ -1130,16 +1130,22 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      *
      * @return array<string, mixed>
      */
-    public function certParseCsr(string $csr): array
+    public function certParseCsr(string $csr, int $certId = 0): array
     {
-        $csr = trim($csr);
+        if ($certId <= 0) {
+            throw new Registrar_Exception('CertID is required');
+        }
+        $csr = $this->_normalizeSslCsr($csr);
         if ($csr === '') {
             throw new Registrar_Exception('CSR is required');
         }
-        $data = $this->_makeRequest('CertParseCSR', ['CSR' => $csr]);
+        $data = $this->_makeRequest('CertParseCSR', [
+            'CertID' => (string) $certId,
+            'CSR' => $csr,
+        ]);
         $this->_assertDone($data, 'CertParseCSR');
 
-        return $data;
+        return $this->_summarizeCertParseCsr($data);
     }
 
     /**
@@ -1147,28 +1153,84 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
      *
      * @return list<string>
      */
-    public function certGetApproverEmails(string $domainName): array
+    public function certGetApproverEmails(int $certId, string $domainName): array
     {
+        if ($certId <= 0) {
+            throw new Registrar_Exception('CertID is required');
+        }
         $domainName = strtolower(trim($domainName));
         if ($domainName === '') {
             throw new Registrar_Exception('Domain name is required');
         }
-        $data = $this->_makeRequest('CertGetApproverEmail', ['DomainName' => $domainName]);
+        $data = $this->_makeRequest('CertGetApproverEmail', [
+            'CertID' => (string) $certId,
+            'Domain' => $domainName,
+        ]);
         $this->_assertDone($data, 'CertGetApproverEmail');
-        $emails = [];
-        foreach ($data as $key => $value) {
-            if (!is_string($key) || !is_scalar($value)) {
-                continue;
-            }
-            if (preg_match('/^ApproverEmail\d*$/i', $key) === 1 && filter_var((string) $value, FILTER_VALIDATE_EMAIL)) {
-                $emails[] = (string) $value;
+
+        return $this->_collectApproverEmails($data);
+    }
+
+    /**
+     * Admin/Tech/Billing contacts for CertConfigureCert (Comodo / Sectigo DV).
+     *
+     * @return array<string, string>
+     */
+    public function sslContactParamsForConfigure(object $client): array
+    {
+        $profile = [
+            'first_name' => $this->_clientField($client, ['firstname', 'first_name']),
+            'last_name' => $this->_clientField($client, ['lastname', 'last_name']),
+            'email' => $this->_clientField($client, ['email']),
+            'company' => $this->_clientField($client, ['company']),
+            'address1' => $this->_clientField($client, ['address_1', 'address1']),
+            'address2' => $this->_clientField($client, ['address_2', 'address2']),
+            'city' => $this->_clientField($client, ['city']),
+            'state' => $this->_clientField($client, ['state']),
+            'country' => strtoupper($this->_clientField($client, ['country'])),
+            'postcode' => $this->_clientField($client, ['postcode', 'zip']),
+            'phone' => $this->_clientField($client, ['phone']),
+        ];
+        foreach (['first_name', 'last_name', 'email', 'address1', 'city', 'country'] as $required) {
+            if ($profile[$required] === '') {
+                throw new Registrar_Exception('Client profile is incomplete for SSL configuration (' . $required . ')');
             }
         }
-        if ($emails === [] && isset($data['ApproverEmail']) && filter_var((string) $data['ApproverEmail'], FILTER_VALIDATE_EMAIL)) {
-            $emails[] = (string) $data['ApproverEmail'];
+        if ($profile['company'] === '') {
+            $profile['company'] = trim($profile['first_name'] . ' ' . $profile['last_name']);
+        }
+        if ($profile['state'] === '') {
+            $profile['state'] = $profile['city'];
+        }
+        if ($profile['postcode'] === '') {
+            $profile['postcode'] = '00000';
+        }
+        if ($profile['address2'] === '') {
+            $profile['address2'] = $profile['address1'];
+        }
+        $phone = $this->_formatSslPhone($profile['phone'], $profile['country']);
+        $provinceChoice = in_array($profile['country'], ['CA'], true) ? 'P' : 'S';
+        $out = [];
+        foreach (['Admin', 'Tech', 'Billing'] as $role) {
+            $out[$role . 'FName'] = $profile['first_name'];
+            $out[$role . 'LName'] = $profile['last_name'];
+            $out[$role . 'OrgName'] = $profile['company'];
+            $out[$role . 'JobTitle'] = 'Administrator';
+            $out[$role . 'Address1'] = $profile['address1'];
+            $out[$role . 'Address2'] = $profile['address2'];
+            $out[$role . 'City'] = $profile['city'];
+            $out[$role . 'State'] = $profile['state'];
+            $out[$role . 'Province'] = $profile['state'];
+            $out[$role . 'StateProvinceChoice'] = $provinceChoice;
+            $out[$role . 'PostalCode'] = $profile['postcode'];
+            $out[$role . 'Country'] = $profile['country'];
+            $out[$role . 'Phone'] = $phone;
+            $out[$role . 'PhoneExt'] = '';
+            $out[$role . 'Fax'] = $phone;
+            $out[$role . 'EmailAddress'] = $profile['email'];
         }
 
-        return array_values(array_unique($emails));
+        return $out;
     }
 
     /**
@@ -1181,6 +1243,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         if (empty($params['CertID']) || empty($params['CSR'])) {
             throw new Registrar_Exception('CertID and CSR are required');
         }
+        $params['CSR'] = $this->_normalizeSslCsr((string) $params['CSR']);
         $data = $this->_makeRequest('CertConfigureCert', $params);
         $this->_assertDone($data, 'CertConfigureCert');
 
@@ -1228,7 +1291,7 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         }
         $data = $this->_makeRequest('CertReissueCert', [
             'CertID' => (string) $certId,
-            'CSR' => trim($csr),
+            'CSR' => $this->_normalizeSslCsr($csr),
         ]);
         $this->_assertDone($data, 'CertReissueCert');
 
@@ -1248,6 +1311,104 @@ class Registrar_Adapter_Enom extends Registrar_AdapterAbstract
         $this->_assertDone($data, 'CertModifyOrder');
 
         return true;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return array<string, mixed>
+     */
+    private function _summarizeCertParseCsr(array $data): array
+    {
+        $domain = $this->_firstKey($data, ['DomainName', 'CommonName', 'domainname', 'commonname']);
+        if ($domain !== null && $domain !== '') {
+            $data['DomainName'] = $domain;
+            $data['CommonName'] = $domain;
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     *
+     * @return list<string>
+     */
+    private function _collectApproverEmails(array $data): array
+    {
+        $emails = [];
+        foreach ($data as $key => $value) {
+            if (!is_string($key) || !is_scalar($value)) {
+                continue;
+            }
+            if (preg_match('/^ApproverEmail\d*$/i', $key) === 1 && filter_var((string) $value, FILTER_VALIDATE_EMAIL)) {
+                $emails[] = (string) $value;
+            }
+        }
+        if ($emails === [] && isset($data['ApproverEmail']) && filter_var((string) $data['ApproverEmail'], FILTER_VALIDATE_EMAIL)) {
+            $emails[] = (string) $data['ApproverEmail'];
+        }
+
+        return array_values(array_unique($emails));
+    }
+
+    private function _normalizeSslCsr(string $csr): string
+    {
+        $csr = trim($csr);
+        if ($csr === '') {
+            return '';
+        }
+        if (str_contains($csr, '\\n') && !str_contains($csr, "\n")) {
+            $csr = str_replace('\\n', "\n", $csr);
+        }
+        $csr = str_replace(["\r\n", "\r"], "\n", $csr);
+
+        return trim($csr);
+    }
+
+    /**
+     * @param list<string> $names
+     */
+    private function _clientField(object $client, array $names): string
+    {
+        foreach ($names as $name) {
+            if (isset($client->$name) && is_scalar($client->$name)) {
+                return trim((string) $client->$name);
+            }
+        }
+        foreach ($names as $name) {
+            $getter = 'get' . str_replace(' ', '', ucwords(str_replace('_', ' ', $name)));
+            if (method_exists($client, $getter)) {
+                $value = $client->$getter();
+                if (is_scalar($value)) {
+                    return trim((string) $value);
+                }
+            }
+        }
+
+        return '';
+    }
+
+    private function _formatSslPhone(string $phone, string $country): string
+    {
+        $phone = trim($phone);
+        if (preg_match('/^\+\d+\.[0-9]+$/', $phone) === 1) {
+            return $phone;
+        }
+        $digits = preg_replace('/\D/', '', $phone) ?? '';
+        $cc = match (strtoupper($country)) {
+            'AE' => '971',
+            'GB', 'UK' => '44',
+            'US' => '1',
+            default => '971',
+        };
+        if (str_starts_with($digits, $cc)) {
+            $local = substr($digits, strlen($cc));
+        } else {
+            $local = ltrim($digits, '0');
+        }
+
+        return '+' . $cc . '.' . $local;
     }
 
     /**

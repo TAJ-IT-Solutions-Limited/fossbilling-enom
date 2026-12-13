@@ -138,10 +138,27 @@ final class SslCertificateTest extends TestCase
             $this->fixture('ssl-approver-emails.txt'),
         ]);
         $adapter = $this->adapter($client);
-        $parsed = $adapter->certParseCsr("-----BEGIN CERTIFICATE REQUEST-----\nMIIB...\n-----END CERTIFICATE REQUEST-----");
+        $parsed = $adapter->certParseCsr("-----BEGIN CERTIFICATE REQUEST-----\nMIIB...\n-----END CERTIFICATE REQUEST-----", 149823);
         $this->assertSame('www.example.com', $parsed['CommonName'] ?? null);
-        $emails = $adapter->certGetApproverEmails('example.com');
+        $this->assertSame('www.example.com', $parsed['DomainName'] ?? null);
+        $emails = $adapter->certGetApproverEmails(149823, 'example.com');
+        $this->assertSame('CertGetApproverEmail', $client->calls[1][2]['body']['command'] ?? null);
+        $this->assertSame('149823', (string) ($client->calls[1][2]['body']['CertID'] ?? ''));
+        $this->assertSame('example.com', (string) ($client->calls[1][2]['body']['Domain'] ?? ''));
         $this->assertContains('admin@example.com', $emails);
         $this->assertContains('hostmaster@example.com', $emails);
+    }
+
+    public function testSandboxCsrParseAndApproverFixture(): void
+    {
+        $client = new FakeEnomClient([
+            $this->fixture('ssl-cert-parse-csr-sandbox.txt'),
+            $this->fixture('ssl-approver-emails-sandbox.txt'),
+        ]);
+        $adapter = $this->adapter($client);
+        $parsed = $adapter->certParseCsr('-----BEGIN CERTIFICATE REQUEST-----\nMIIC\n-----END CERTIFICATE REQUEST-----', 149823);
+        $this->assertSame('simonbalol.com', $parsed['DomainName'] ?? null);
+        $emails = $adapter->certGetApproverEmails(149823, 'simonbalol.com');
+        $this->assertContains('admin@simonbalol.com', $emails);
     }
 }

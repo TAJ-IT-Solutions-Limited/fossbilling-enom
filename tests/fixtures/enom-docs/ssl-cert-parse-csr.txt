@@ -1,4 +1,6 @@
 ErrCount=0
 Command=CertParseCSR
-CommonName=www.example.com
+Success=True
+DomainName=www.example.com
+Organization=Example Org
 Done=true
