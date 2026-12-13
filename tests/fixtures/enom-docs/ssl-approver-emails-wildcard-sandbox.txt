@@ -1,0 +1,9 @@
+ErrCount=0
+Command=CertGetApproverEmail
+Success=True
+ApproverEmail1=admin@simonbalol.com
+ApproverEmail2=hostmaster@simonbalol.com
+ApproverEmail3=postmaster@simonbalol.com
+ApproverEmail4=webmaster@simonbalol.com
+ApproverEmail5=support@simonbalol.com
+Done=true

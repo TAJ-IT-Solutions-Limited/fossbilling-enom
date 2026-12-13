@@ -1,0 +1,11 @@
+ErrCount=0
+Command=CertParseCSR
+Success=True
+Organization=TAJ IT Solutions Limited
+OrganizationUnit=
+DomainName=*.simonbalol.com
+Email=
+Locality=Dubai
+State=Dubai
+Country=AE
+Done=true
