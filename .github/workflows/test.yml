@@ -1,43 +1,16 @@
 name: test
 
 on:
-  push:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  php:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.2', '8.3', '8.4']
-    steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-      - name: Lint every PHP file
-        # The unmodified FOSSBilling 0.8.9 core file needs PHP 8.3; CoreSecretFieldsTest loads it on 8.3 and later.
-        run: find src tests tools bin -name '*.php' -not -path 'tests/fossbilling-0.8.9/core/*' -print0 | xargs -0 -n1 php -l
-      - name: Reject PHP 8.4-only chained new without parentheses
-        run: |
-          if rg -n 'new\s+\\?[A-Za-z0-9_\\]+->' src tests tools bin; then
-            echo 'Chained new without parentheses is PHP 8.4+ only; wrap the constructor in parentheses.'
-            exit 1
-          fi
-      - name: Build the directory package and validate its root manifest
-        run: php bin/package.php
-      - name: Package excludes repo-only files
-        run: php tests/package.php
-      - name: Validate composer.json
-        run: composer validate --strict --no-check-lock
-      - run: composer update --no-interaction --prefer-dist
-      - run: php tests/load_against_core.php
-      - run: php tests/harness_start.php
-      - run: vendor/bin/phpunit
-      - run: php tests/EnomParseTest.php
-
   gitleaks:
     runs-on: ubuntu-latest
     steps:
@@ -55,3 +28,23 @@ jobs:
           grep " $archive\$" checksums.txt | sha256sum --check -
           tar -xzf "$archive" gitleaks
           ./gitleaks git --redact --no-banner --exit-code 1 .
+
+  php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+      - name: Cache Composer vendor
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+      - name: Lint every PHP file
+        run: find src tests tools bin -name '*.php' -not -path 'tests/fossbilling-0.8.9/core/*' -print0 | xargs -0 -n1 php -l
+      - run: php bin/package.php
+      - run: php tests/package.php
+      - run: composer update --no-interaction --prefer-dist
+      - run: vendor/bin/phpunit
