@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.12
+
+- SSL wizard: `CertConfigureCert` before approver list; CSR approver parameters (`CertID`, contact fields); `sslContactParamsForConfigure()`; recovery without domain filter on [CertGetCerts](https://api.enom.com/docs/cert-get-certs).
+- Adapter build: `2026-12-13-enom-1.0.12-ssl-csr-approver` (domain management + SSL through CU-EXT-0137).
+
 ## 1.0.11
 
 - SSL certificate API (CL-EXT-0115 / CU-EXT-0121) for `Serviceenomssl` on Tajhost billing.
