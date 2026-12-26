@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.13
+
+- Documentation and package metadata only. Requirements: FOSSBilling 0.8.9 and PHP 8.3 (FOSSBilling 0.8.9 requires PHP 8.3). README installation names the current archive and the README changelog is complete. No adapter change.
+
 ## 1.0.12
 
 - SSL wizard: `CertConfigureCert` before approver list; CSR approver parameters (`CertID`, contact fields); `sslContactParamsForConfigure()`; recovery without domain filter on [CertGetCerts](https://api.enom.com/docs/cert-get-certs).

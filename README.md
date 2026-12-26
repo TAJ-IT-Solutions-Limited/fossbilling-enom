@@ -14,20 +14,25 @@ Built and maintained by [TAJHOST](https://tajhost.com).
 - Renewal (`Extend`).
 - Expiry sync (`GetDomainInfo`). A registration date is written only when Enom returns one, which it currently does not — see "Known gaps".
 - Nameserver updates (`ModifyNS`). Empty slots are omitted, and a request with no nameservers is refused.
-- Auth-code retrieval (`GetAuthCode`). The client sees a contact-support message and staff see the details in the log.
+- Registrar lock and unlock (`SetRegLock`, `GetRegLock`), kept in sync with the FOSSBilling locked flag.
+- Contact updates for the registrant, admin and tech roles (`Contacts`, `GetContacts`), with the ICANN IRTP acknowledgement.
+- Registrant (RAA) verification status and resend (`GetContacts`, `RAA_ResendNotification`).
+- Transfer code by email (`SynchAuthInfo`): Enom sends the code to the registrant, so it is never shown in FOSSBilling or written to a log.
+- WHOIS privacy (Enom ID Protect / WPPS) without Enom auto-renew.
+- SSL certificate commands (Sectigo) for a separate SSL product module. They are not used by the registrar itself.
 - Replies may be Enom's key=value text (including the `;URL Interface` preamble), XML or HTML. A JSON reply, a reply whose `ErrCount` is missing or not a non-negative integer, error text with `ErrCount=0`, and `Done` other than true are rejected. An Enom error is returned as the registrar error text, with the token and auth codes masked.
 
 ## Requirements
 
-- FOSSBilling 0.8.x.
-- PHP 8.2 or newer.
+- FOSSBilling 0.8.9 or newer (tested on 0.8.9).
+- PHP 8.3 or newer, which FOSSBilling 0.8.9 itself requires.
 - An Enom reseller account, with the billing server's public IP allowed in Enom's API settings.
 
 Upgrading from 1.0.0, 1.0.1 or 1.0.2: replace the single `Enom.php` file. The old sandbox checkbox is gone. Use FOSSBilling test mode. An Enom API token is recommended instead of the account password.
 
 ## Installation
 
-Installation is manual. FOSSBilling's extension installer does not place a domain-registrar file.
+Installation is manual. The extension installer in FOSSBilling 0.8.9 places modules, payment gateways, themes and translations only, so it cannot place a registrar file. Copy one file, then install the registrar from the admin panel.
 
 ### Copy the adapter, then install it
 
@@ -35,7 +40,11 @@ Installation is manual. FOSSBilling's extension installer does not place a domai
 2. In the admin panel, go to **System → Domain registration → Registrars → Enom → Install**.
 3. Enter the reseller UID and API token. Use FOSSBilling's test mode when the account is an OTE account.
 
-### Directory package
+### From the release archive
+
+Download `enom-1.0.13.zip` (or the latest `enom-<version>.zip`) from the [Releases](https://github.com/TAJ-IT-Solutions-Limited/fossbilling-enom/releases) page or from the FOSSBilling extensions directory. The archive contains `library/Registrar/Adapter/Enom.php`, `manifest.json` and `icon.svg`, with no wrapping folder. Copy `library/Registrar/Adapter/Enom.php` to the same path in your FOSSBilling installation, then go to **System → Domain registration → Registrars → Enom → Install**.
+
+### Building the archive
 
 `php bin/package.php` writes `dist/enom-<version>.zip`. The archive has no wrapping folder and no `src/` prefix. Copy `library/Registrar/Adapter/Enom.php` from the archive to `library/Registrar/Adapter/Enom.php` in a packaged FOSSBilling installation, or to `src/library/Registrar/Adapter/Enom.php` in a source checkout. Documentation is under `docs/`, so copying the adapter does not replace FOSSBilling's own README. `icon.svg` is a generic globe for the extensions directory. It is not Enom's logo, and it is not loaded by the registrar. The archive stays under 5 MiB. Then, in the admin panel, go to **System → Domain registration → Registrars → Enom → Install**.
 
@@ -87,9 +96,9 @@ history -c
 ## Known limitations
 
 - **No premium sales.** Enom's `Check` flags (`IsPremiumName`, `IsEAP`, and `IsPremium` in version 2, see the [Check reference](https://api.enom.com/docs/check)) make the adapter refuse the name. The client sees "Premium domain — price on request. Contact us: <link>" with error code `3005`. FOSSBilling 0.8.9 passes that text through `__trans`, so an Arabic translation of the same string is used when the client language is Arabic and the locale has it. A registrar adapter cannot ship its own catalogue: FOSSBilling reads one gettext domain from `locale/<code>/LC_MESSAGES/messages.mo`. The Arabic entries are in `docs/locale/ar_SA.po` in the git repository. The install package does not include that file, because the module does not read it at runtime. Merge it into `locale/ar_SA/LC_MESSAGES/messages.po` on the install and compile `messages.mo`. Installing the package does not do this. The transfer check refuses a premium name the same way, registered or not, so FOSSBilling stops a premium transfer when it is ordered. `Purchase` and `TP_CreateOrder` are never sent for such a name. A `Check` reply without the flag is treated as not premium only when it carries a result code.
-- **Contacts come from the client profile.** Registration sends the registrant name, email, address, and phone from that profile. Changing the contact later is not implemented.
+- **Contacts at registration come from the client profile.** Registration sends the registrant name, email, address, and phone from that profile. Later changes go through the contact update (1.0.7 and later).
 - **ID Protect (WHOIS privacy):** Enom WPPS. Taj Host bills renewals; **never** sets Enom auto-renew (`RenewName=0` on [PurchaseServices](https://api.enom.com/docs/purchaseservices), [SetRenew](https://api.enom.com/docs/SetRenew) `WPPSRenew=0` on disable/enable/renew). Before `SetRenew`, the adapter reads [GetRenew](https://api.enom.com/docs/GetRenew) (`RenewName`) and sends the same value as `RenewFlag` so the domain’s own auto-renew setting is unchanged when only `WPPSRenew` is updated. **Enable** (first customer payment): [GetWPPSInfo](https://api.enom.com/docs/get-wpps-info) → optional `PurchaseServices` + [EnableServices](https://api.enom.com/docs/enable-services). **Renew** (after FOSSBilling renewal paid): [RenewServices](https://api.enom.com/docs/renew-services) `Service=WPPS`. **Disable:** [DisableServices](https://api.enom.com/docs/disable-services). Status: `GetWPPSInfo` (`WPPSEnabled`, not ServiceSelect). TLD availability: `GetTLDDetails` `WPPSAvailable`; AEserver TLDs are gated in billing/storefront.
-- **Not implemented:** domain deletion and registry lock or unlock where not supported by the adapter API surface.
+- **Not implemented:** domain deletion.
 
 ## Known gaps
 
@@ -158,6 +167,30 @@ Without that call the adapter falls back to the 30-day rule. Two consequences:
 
 ## Changelog
 
+The full history, with every Enom command and test, is in [CHANGELOG.md](CHANGELOG.md).
+
+### 1.0.13
+
+- Documentation and package metadata only: requirements are FOSSBilling 0.8.9 and PHP 8.3, the installation steps name the current archive, and this changelog is complete. The adapter code is the same as 1.0.12.
+
+### 1.0.12
+
+- SSL: the certificate is configured before the approver list is read, and an order can be recovered from Enom's certificate list.
+
+### 1.0.11
+
+- SSL certificate commands (Sectigo DV, OV, EV and wildcard) for a separate SSL product module: purchase, renew, CSR parsing, approver email, configuration, status and wholesale cost.
+
+### 1.0.10
+
+- The transfer code is requested with `SynchAuthInfo` and emailed to the registrant. It is never returned to FOSSBilling or logged.
+- RAA verification status is shown with readable labels.
+
+### 1.0.7 to 1.0.9
+
+- Registrar lock and unlock, contact updates for the registrant, admin and tech roles with the ICANN IRTP acknowledgement, RAA verification resend, and an API token field (preferred) with the old password field as a fallback.
+- Arabic messages for the new client-facing texts.
+
 ### 1.0.6
 
 - A renewal Enom confirmed is kept until FOSSBilling records it, so a failure after `Extend` and the retry that follows never send a second paid `Extend`. New host method `confirmRenewalRecorded()`. See [Renewals Enom carried out but FOSSBilling did not record](#renewals-enom-carried-out-but-fossbilling-did-not-record).
@@ -207,7 +240,7 @@ Upgrade: replace the single `Enom.php` file.
 ### 1.0.1
 
 - README aligned with the directory listing: installation, configuration, the command table, limitations, troubleshooting, and the company line below.
-- Release archive places `Enom.php` at `src/library/Registrar/Adapter/Enom.php`, with no wrapper folder.
+- Release archive placed `Enom.php` at `src/library/Registrar/Adapter/Enom.php`. From 1.0.4 the archive uses `library/Registrar/Adapter/Enom.php`.
 - `manifest.json` uses type `domain-registrar` and sets `download_url` to this release.
 - Adapter behavior is unchanged from 1.0.0.
 
