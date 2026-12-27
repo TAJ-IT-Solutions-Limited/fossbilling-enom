@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.14
+
+- Package metadata only: `author_url` points to the TAJHOST FOSSBilling extensions page. No adapter change.
+
+
 ## 1.0.13
 
 - Documentation and package metadata only. Requirements: FOSSBilling 0.8.9 and PHP 8.3 (FOSSBilling 0.8.9 requires PHP 8.3). README installation names the current archive and the README changelog is complete. No adapter change.

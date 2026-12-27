@@ -42,7 +42,7 @@ Installation is manual. The extension installer in FOSSBilling 0.8.9 places modu
 
 ### From the release archive
 
-Download `enom-1.0.13.zip` (or the latest `enom-<version>.zip`) from the [Releases](https://github.com/TAJ-IT-Solutions-Limited/fossbilling-enom/releases) page or from the FOSSBilling extensions directory. The archive contains `library/Registrar/Adapter/Enom.php`, `manifest.json` and `icon.svg`, with no wrapping folder. Copy `library/Registrar/Adapter/Enom.php` to the same path in your FOSSBilling installation, then go to **System → Domain registration → Registrars → Enom → Install**.
+Download `enom-1.0.14.zip` (or the latest `enom-<version>.zip`) from the [Releases](https://github.com/TAJ-IT-Solutions-Limited/fossbilling-enom/releases) page or from the FOSSBilling extensions directory. The archive contains `library/Registrar/Adapter/Enom.php`, `manifest.json` and `icon.svg`, with no wrapping folder. Copy `library/Registrar/Adapter/Enom.php` to the same path in your FOSSBilling installation, then go to **System → Domain registration → Registrars → Enom → Install**.
 
 ### Building the archive
 
@@ -168,6 +168,10 @@ Without that call the adapter falls back to the 30-day rule. Two consequences:
 ## Changelog
 
 The full history, with every Enom command and test, is in [CHANGELOG.md](CHANGELOG.md).
+
+### 1.0.14
+
+- Package metadata only: the author link points to the TAJHOST FOSSBilling extensions page. The adapter code is the same as 1.0.13.
 
 ### 1.0.13
 
